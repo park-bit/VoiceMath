@@ -1,0 +1,482 @@
+import {record, stop, peaks, render} from './audio.js'
+import {pack, unpack} from './packs.js'
+import {openMaker} from './maker.js'
+import {videoMix} from './video.js'
+import {collaboration} from './collab.js'
+import {gameBananaForm} from './gamebanana-client.js'
+
+const $ = id => document.getElementById(id)
+const icons = {
+ person:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM5 22v-2a7 7 0 0 1 14 0v2',
+ logo:'M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4',
+ studio:'M3 10v4m5-9v14m4-17v20m4-15v10m5-7v4',
+ library:'M4 4v16m5-16v16m5-15 5 15',
+ film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4m10 0h4M3 15h4m10 0h4',
+ help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.1',
+ up:'M12 16V3m-5 5 5-5 5 5M3 15v6h18v-6',
+ down:'M12 3v13m-5-5 5 5 5-5M3 16v5h18v-5',
+ full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
+ left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',
+ play:'M6 4l13 8-13 8z',
+ mic:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8',
+ speaker:'M2 9h5l5-5v16l-5-5H2zM16 9q3 3 0 6m3-9q6 6 0 12',
+ settings:'M4 15v-4a8 8 0 0 1 16 0v4M4 13h4v7H5l-1-1zM20 13h-4v7h3l1-1z',
+ sliders:'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z'
+}
+for(const i of document.querySelectorAll('[data-i]')){
+ i.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="'+(i.dataset.i==='play'?'currentColor':'none')+'"><path d="'+icons[i.dataset.i]+'"/></svg>'
+}
+let project,index=0,recording=false,playing,frame,version=0
+let soloProject, shownTake
+let byCharacter=false
+const line=()=>project.lines[index]
+const pad=n=>String(n).padStart(2,'0')
+const status=text=>$('status').textContent=text
+const error=e=>status(e.name==='NotAllowedError'?'Allow microphone access in your browser to record.':e.message)
+const settings=JSON.parse(localStorage.getItem('inputs')||'{}')
+const db=new Promise((resolve,reject)=>{
+ const req=indexedDB.open('VoiceMath',1)
+ req.onupgradeneeded=()=>req.result.createObjectStore('packs',{keyPath:'id'})
+ req.onsuccess=()=>resolve(req.result)
+ req.onerror=()=>reject(req.error)
+})
+async function store(method,value){
+ const tx=(await db).transaction('packs',method==='put'?'readwrite':'readonly')
+ const req=tx.objectStore('packs')[method](value)
+ return new Promise((resolve,reject)=>{
+  tx.oncomplete=()=>resolve(req.result)
+  tx.onabort=()=>reject(tx.error)
+ })
+}
+async function save(){
+ if(online.active())return
+ try{
+  await store('put',project)
+  localStorage.setItem('current',project.id)
+  status('✓ Saved on this device')
+ }catch{status('Storage unavailable. Export a session before leaving.')}
+}
+async function demo(){
+ const texts=['Can you hear me up there?','Loud and clear, captain!','I think I can see the lighthouse.','Then we’re almost home.','Wait. Did you pack the snacks?','I thought you did!']
+ const image=await (await fetch('signal.svg')).blob()
+ let start=0
+ const lines=[]
+ for(const [i,text] of texts.entries()){
+  const original=await (await fetch('line'+(i+1)+'.wav')).blob()
+  const duration=Math.ceil(original.size/44100*10)/10+.3
+  lines.push({original,image,text,speaker:i%2?'Pip':'Milo',start,duration})
+  start+=duration
+ }
+ return {id:'demo',name:'Sunset Signal',lines}
+}
+const movie=$('movie')
+function source(el,blob){
+ if(el.src.startsWith('blob:'))URL.revokeObjectURL(el.src)
+ el.removeAttribute('src')
+ if(blob)el.src=URL.createObjectURL(blob)
+ el.hidden=!blob
+}
+function load(data){
+ halt()
+ project=data
+ project.id??=crypto.randomUUID()
+ $('pack-name').textContent=data.name
+ $('monitor-status').textContent='Pack loaded'
+ $('empty-screen').hidden=true
+ for(const id of ['order','counter','full'])$(id).hidden=false
+ $('tag').hidden=data.id!=='demo'
+ source(movie,data.video)
+ const speakers=[...new Set(data.lines.map(item=>item.speaker||'Voice'))]
+ $('cast-filter').replaceChildren(new Option('All characters',''),...speakers.map(name=>new Option(name,name)))
+ populateCues()
+ select(0)
+ save()
+}
+function cueOrder(){
+ const rows=project.lines.map((item,i)=>({item,i,speaker:item.speaker||'Voice'}))
+ if(byCharacter)rows.sort((a,b)=>a.speaker.localeCompare(b.speaker))
+ const speaker=byCharacter&&$('cast-filter').value
+ return speaker?rows.filter(row=>row.speaker===speaker):rows
+}
+function populateCues(){
+ $('lines').replaceChildren()
+ cueOrder().forEach(({item,i})=>{
+  const button=document.createElement('button')
+  button.className='cue'
+  button.dataset.cue=i
+  button.innerHTML='<u></u><span><b></b><em></em></span><i></i>'
+  button.querySelector('u').textContent=pad(i+1)
+  button.querySelector('b').textContent=item.speaker||'Voice'
+  button.querySelector('em').textContent=item.text
+  button.onclick=()=>select(i)
+  $('lines').append(button)
+ })
+}
+function step(delta){
+ const order=cueOrder()
+ const position=order.findIndex(row=>row.i===index)
+ if(order[position+delta])select(order[position+delta].i)
+}
+function setOrder(character){
+ if(!project)return
+ byCharacter=character
+ $('cast-filter').hidden=!character
+ $('video-order').setAttribute('aria-pressed',!character)
+ $('cast-order').setAttribute('aria-pressed',character)
+ populateCues()
+ if(!cueOrder().some(row=>row.i===index))select(cueOrder()[0].i)
+ else update()
+}
+function update(){
+ for(const id of ['hear','record','take','prev','next','preview','adjust','export'])$(id).disabled=!project
+ if(!project)return
+ const count=project.lines.filter(l=>l.take).length
+ $('count').textContent=count+' / '+project.lines.length+' TAKES'
+ $('track').firstChild.style.width=count/project.lines.length*100+'%'
+ Array.from($('lines').children).forEach(b=>{
+  const i=Number(b.dataset.cue)
+  b.setAttribute('aria-current',i===index)
+  b.classList.toggle('done',!!project.lines[i].take)
+  b.classList.toggle('assigned',online.active()&&online.owns(i))
+  b.lastChild.textContent=project.lines[i].take?'✓':''
+ })
+ $('take').disabled=!line().take
+ $('clip-status').textContent=pad(index+1)+'/'+project.lines.length
+ const order=cueOrder()
+ const position=order.findIndex(row=>row.i===index)
+ $('prev').disabled=position<=0
+ $('next').disabled=position>=order.length-1
+ $('record').disabled=!recording&&!online.canRecord(index)
+ for(const id of ['upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
+}
+function draw(id,values){
+ $(id).setAttribute('d',values.map((v,i)=>{
+  const h=Math.max(.3,v*33)
+  return 'M'+(i*4+2)+' '+(35-h)+'v'+(2*h)
+ }).join(''))
+}
+function progress(t){
+ const s=Math.min(line().duration,t)
+ $('cursor').style.left=100*s/line().duration+'%'
+ document.querySelector('time').textContent=s.toFixed(1)+'s / '+line().duration.toFixed(1)+'s'
+}
+function display(i){
+ index=i
+ const l=line()
+ $('counter').textContent='LINE '+pad(i+1)+' / '+pad(project.lines.length)
+ $('caption').textContent=l.text
+ source($('scene'),project.video?null:l.image||null)
+ if(!$('scene').src&&!project.video){
+  $('scene').src='signal.svg'
+  $('scene').hidden=false
+ }
+ progress(0)
+ update()
+ shownTake=l.take
+ const b=$('lines').querySelector('[data-cue="'+i+'"]'),list=$('lines')
+ if(b){
+  const delta=b.getBoundingClientRect().top-list.getBoundingClientRect().top
+  if(delta<0||delta+b.offsetHeight>list.clientHeight)list.scrollTop+=delta
+ }
+ for(const [id,blob] of [['orig',l.original],['dub',l.take]]){
+  draw(id,[])
+  if(blob)peaks(blob).then(values=>{if(l===line()&&blob===(id==='orig'?l.original:l.take))draw(id,values)}).catch(error)
+ }
+}
+function select(i){
+ if(recording||i<0||i>=project.lines.length)return
+ halt()
+ display(i)
+ if(project.video)movie.currentTime=line().start
+}
+function halt(){
+ version++
+ cancelAnimationFrame(frame)
+ movie.pause()
+ if(playing){
+  playing.audio.pause()
+  URL.revokeObjectURL(playing.audio.src)
+  playing=null
+ }
+ if(project){
+  progress(0)
+  $('caption').textContent=line().text
+  if(project.video)movie.currentTime=line().start
+ }
+}
+async function play(mode){
+ const toggle=playing?.mode===mode
+ halt()
+ if(toggle)return
+ const token=version
+ const all=mode==='preview'
+ const blob=all?await render(project.lines,project.backing):mode==='take'?line().take:line().original
+ if(token!==version)return
+ const audio=new Audio(URL.createObjectURL(blob))
+ playing={audio,mode}
+ audio.onended=()=>{if(token===version)halt()}
+ audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
+ if(project.video){movie.currentTime=all?0:line().start;movie.play().catch(error)}
+ await audio.play()
+ function tick(){
+  if(token!==version)return
+  const t=audio.currentTime
+  if(all){
+   const i=project.lines.findLastIndex(l=>l.start<=t)
+   if(i>=0&&i!==index)display(i)
+   $('caption').textContent=i>=0&&t<line().start+line().duration?line().text:''
+  }
+  progress(all?Math.max(0,t-line().start):t)
+  frame=requestAnimationFrame(tick)
+ }
+ tick()
+}
+async function capture(){
+ if(recording){stop();return}
+ if(!online.canRecord(index))return
+ halt()
+ recording=true
+ const disabled=[...document.querySelectorAll('nav button,main button:not(#record):not(#full)')].filter(b=>!b.disabled)
+ disabled.forEach(b=>b.disabled=true)
+ const label=$('record').querySelector('b')
+ label.textContent='Stop'
+ status('Waiting for microphone…')
+ let start, reference
+ const live=[]
+ try{
+  const {blob}=await record(line().duration,settings,level=>{
+   if(!start){
+    start=performance.now()
+    status('Recording…')
+    if(project.video)movie.play().catch(error)
+    if($('hear-during').checked&&line().original){
+     reference=new Audio(URL.createObjectURL(line().original))
+     reference.play().catch(error)
+    }
+   }
+   const t=(performance.now()-start)/1000
+   progress(t)
+   const bin=Math.min(179,Math.floor(180*t/line().duration))
+   live[bin]=Math.max(live[bin]||0,level)
+   draw('dub',live)
+  })
+  await peaks(blob)
+  if(online.active())await online.share(index,blob)
+  line().take=blob
+  if(online.active())status('Take shared with the room.')
+  else save()
+ }catch(e){if(e.name==='AbortError')status('Cancelled');else error(e)}
+ finally{
+  recording=false
+  if(reference){reference.pause();URL.revokeObjectURL(reference.src)}
+  label.textContent='Start recording'
+  disabled.forEach(b=>b.disabled=false)
+  select(index)
+ }
+}
+function modal(title,html){
+ halt()
+ $('modal').querySelector('h2').textContent=title
+ $('body').innerHTML=html
+ $('modal').showModal()
+}
+function action(text,fn){
+ const b=document.createElement('button')
+ b.className='box'
+ b.textContent=text
+ b.onclick=()=>{$('modal').close();Promise.resolve().then(fn).catch(error)}
+ $('body').append(b)
+}
+$('close').onclick=()=>$('modal').close()
+$('prev').onclick=()=>step(-1)
+$('next').onclick=()=>step(1)
+$('video-order').onclick=()=>setOrder(false)
+$('cast-order').onclick=()=>setOrder(true)
+$('cast-filter').onchange=()=>setOrder(true)
+$('record').onclick=capture
+for(const mode of ['hear','take','preview'])$(mode).onclick=()=>play(mode).catch(error)
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('screen').requestFullscreen().catch(error)
+function openImport(){
+ modal('Import a pack ZIP','<div id="drop-pack">Drop a pack ZIP here<br><small>Stored only in this browser</small></div>')
+ action('Choose pack ZIP',()=>$('file').click())
+ if(location.protocol!=='file:'&&!online.active()){
+  $('body').append(gameBananaForm(imported=>{
+   if(recording||online.active())throw new Error('Finish your current recording or room before importing.')
+   $('modal').close()
+   load(imported)
+   online.packChanged?.()
+  },$('modal')))
+ }
+ const drop=$('drop-pack')
+ drop.ondrop=event=>{
+  event.preventDefault()
+  event.stopPropagation()
+  $('modal').close()
+  importFile(event.dataTransfer.files[0])
+ }
+}
+$('upload').onclick=openImport
+$('upload-footer').onclick=openImport
+$('demo').onclick=async()=>{if(!online.active())load(await demo())}
+async function importFile(file){
+ if(!file||recording||online.active())return
+ halt()
+ status('Reading pack…')
+ try{
+  const imported=await unpack(file)
+  if(!recording&&!online.active()){load(imported);online.packChanged?.()}
+ }catch(e){error(e)}
+}
+$('file').onchange=e=>{importFile(e.target.files[0]);e.target.value=''}
+window.ondragover=e=>e.preventDefault()
+window.ondrop=e=>{
+ e.preventDefault()
+ if(!document.querySelector('dialog[open]'))importFile(e.dataTransfer.files[0])
+}
+$('studio').onclick=()=>{halt();window.scrollTo(0,0)}
+$('maker').onclick=()=>{halt();openMaker(load)}
+$('make-link').onclick=()=>$('maker').click()
+$('guide').onclick=()=>$('help').click()
+let libraryVersion=0
+function closeLibrary(){
+ libraryVersion++
+ $('library-drawer').hidden=true
+ document.body.classList.remove('library-open')
+}
+async function library(recordings=false){
+ if(online.active())return
+ const token=++libraryVersion
+ const list=$('library-items')
+ list.replaceChildren()
+ $('library-title').textContent=recordings?'Recordings':'Packs'
+ $('library-filter').value=''
+ $('library-upload').hidden=recordings
+ $('library-drawer').hidden=false
+ document.body.classList.add('library-open')
+ function add(text,callback){
+  const button=document.createElement('button')
+  button.className='box'
+  button.textContent=text
+  button.onclick=()=>{closeLibrary();Promise.resolve(callback()).catch(error)}
+  list.append(button)
+ }
+ try{
+  for(const id of await store('getAllKeys')){
+   const p=await store('get',id)
+   if(token!==libraryVersion)return
+   const takes=p.lines.filter(l=>l.take).length
+   if(!recordings||takes)add(p.name+' · '+takes+'/'+p.lines.length,()=>load(p))
+  }
+ }catch{status('Local library unavailable.')}
+ if(token!==libraryVersion)return
+ if(!list.childElementCount){
+  const empty=document.createElement('p')
+  empty.textContent=recordings?'No recordings yet. Record a take to start.':'No local packs. Upload a ZIP or try the sample.'
+  list.append(empty)
+ }
+ if(!recordings)add('Open sample',async()=>load(await demo()))
+}
+$('library-filter').oninput=({target})=>{
+ for(const button of $('library-items').querySelectorAll('button'))button.hidden=!button.textContent.toLowerCase().includes(target.value.toLowerCase())
+}
+$('library-close').onclick=closeLibrary
+$('library-upload').onclick=openImport
+$('library').onclick=$('quick-packs').onclick=()=>library()
+$('recordings').onclick=$('quick-recordings').onclick=()=>library(true)
+$('help').onclick=()=>modal('How to dub','Listen to the selected line, then press R to record. Your microphone stops when the cue ends. Recording again replaces that take.<br><br>Use ← and → to change lines. Space plays the original. Preview fills missing takes with the original audio.<br><br>Drop a ZIP with matching audio and text filenames here, or use Pack maker to mark lines in a video. Export a session to keep your work.')
+$('mic').onclick=async()=>{
+ modal('Mic settings','<select aria-label="Input device" id="inputs"><option value="">Default microphone</option></select>')
+ const inputs=$('inputs')
+ for(const [key,name] of Object.entries({noise:'Noise suppression',echo:'Echo cancellation',auto:'Automatic gain'})){
+  const label=document.createElement('label')
+  label.innerHTML='<input type="checkbox"> '+name
+  label.firstChild.checked=settings[key]??true
+  label.onchange=e=>{settings[key]=e.target.checked;persist()}
+  $('body').append(label)
+ }
+ function persist(){localStorage.setItem('inputs',JSON.stringify(settings))}
+ inputs.onchange=()=>{settings.deviceId=inputs.value;persist()}
+ try{
+  for(const d of await navigator.mediaDevices.enumerateDevices()){
+   if(d.kind==='audioinput'&&d.deviceId)inputs.add(new Option(d.label||'Microphone '+inputs.length,d.deviceId))
+  }
+  inputs.value=settings.deviceId||''
+ }catch(e){error(e)}
+}
+$('adjust').onclick=()=>{
+ modal('Mix line','Adjust this line in the finished mix.')
+ for(const [key,name,max,min,scale,unit] of [['volume','Volume',200,0,100,'%'],['offset','Timing',1000,-1000,1000,' ms']]){
+  const label=document.createElement('label')
+  label.innerHTML=name+' <output></output><input type="range" step="5" min="'+min+'" max="'+max+'">'
+  const input=label.lastChild
+  input.value=(line()[key]??(key==='volume'?1:0))*scale
+  input.oninput=()=>{line()[key]=Number(input.value)/scale;label.querySelector('output').value=input.value+unit}
+  input.oninput()
+  input.onchange=save
+  $('body').append(label)
+ }
+}
+function download(blob,ext){
+ const a=document.createElement('a')
+ a.download=project.name+ext
+ a.href=URL.createObjectURL(blob)
+ a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+$('export').onclick=()=>{
+ modal('Export','Unrecorded lines use the original voice in the mix.')
+ action('Audio mix · WAV',async()=>download(await render(project.lines,project.backing),'.wav'))
+ action('Session with takes · ZIP',async()=>download(await pack(project),'-session.zip'))
+ action('Original pack · ZIP',async()=>download(await pack({...project,lines:project.lines.map(({take,offset,volume,...l})=>l)}),'.zip'))
+ action('Dubbed video · WebM',async()=>{
+  modal('Rendering video','Keep this tab visible until the video finishes.<progress max="100"></progress>')
+  const controller=new AbortController()
+  const cancel=()=>{if(!$('modal').open)controller.abort()}
+  $('modal').addEventListener('close',cancel)
+  const bar=$('body').querySelector('progress')
+  try{
+   const mix=await render(project.lines,project.backing)
+   controller.signal.throwIfAborted()
+   download(await videoMix(project,mix,'signal.svg',n=>bar.value=n,controller.signal),'.webm')
+  }finally{
+   $('modal').removeEventListener('close',cancel)
+   if(!controller.signal.aborted)$('modal').close()
+  }
+ })
+}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!$('library-drawer').hidden&&!document.querySelector('dialog[open]'))closeLibrary()
+ if(!project||e.repeat||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]'))return
+ const id={KeyR:'record',ArrowLeft:'prev',ArrowRight:'next',Space:'hear'}[e.code]
+ if(id){e.preventDefault();$(id).click()}
+ if(e.key==='Escape')recording?stop():halt()
+})
+const online=collaboration({
+ project:()=>project,
+ importPack:openImport,
+ openMaker:()=>$('maker').click(),
+ enter:current=>{
+  closeLibrary()
+  soloProject=current
+  load({...current,lines:current.lines.map(({take,volume,offset,...line})=>line)})
+ },
+ leave:()=>{if(soloProject){load(soloProject);soloProject=null}},
+ sync:()=>{
+  if(!project||recording)return
+  update()
+  const take=line().take
+  if(take===shownTake)return
+  shownTake=take
+  draw('dub',[])
+  if(take)peaks(take).then(values=>{if(line().take===take)draw('dub',values)}).catch(error)
+ },
+ error,
+ busy:()=>recording
+})
+let initial
+try{initial=await store('get',localStorage.getItem('current')||'')}catch{}
+if(initial)load(initial)
+else{
+ $('counter').hidden=$('full').hidden=$('scene').hidden=true
+ update()
+}

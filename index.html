@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceMath — Voice recording and dubbing</title>
+<meta name="theme-color" content="#11111b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c2adff'/%3E%3Cpath d='M6 18v-4m5 8V10m5 15V7m5 15V10m5 8v-4' stroke='%2321173c' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<base href="/"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="maker.css">
+</head><body>
+<header><nav>
+<button id="studio" class="wordmark" aria-label="VoiceMath home"><i data-i="logo"></i><strong>Voice<span>Math</span></strong></button>
+<button id="rooms" hidden>Multiplayer</button>
+<button id="maker"><i data-i="film"></i>Dub pack maker</button>
+<button id="help">How to play</button>
+<button id="account" hidden>Login</button>
+<input id="file" type="file" accept=".zip" hidden>
+</nav></header>
+<div class="rail" aria-label="Library">
+<button id="library" aria-label="Packs" title="Packs"><i data-i="library"></i></button>
+<button id="recordings" aria-label="Recordings" title="Recordings"><i data-i="studio"></i></button>
+<button id="room-library" aria-label="Rooms" title="Rooms" hidden>♧</button>
+</div>
+<aside id="library-drawer" hidden aria-labelledby="library-title">
+<div class="library-heading"><h2 id="library-title">Packs</h2><button id="library-close" aria-label="Close library">×</button></div>
+<div class="library-search"><input id="library-filter" type="search" aria-label="Filter by pack name" placeholder="Filter packs"><button id="library-upload" class="box">Upload</button></div>
+<div id="library-items"></div>
+</aside>
+<main>
+<div class="layout">
+<section class="introduction">
+<h1>Dubbing studio</h1>
+<p>Load a voice pack, record each line, then play back the finished dub. Record solo or split the lines with friends.</p>
+<p>Import a ZIP to begin, or <button class="text-link" id="make-link">make a pack from a video</button>.</p>
+<button id="guide" class="box">Troubleshooting ↓</button>
+</section>
+<section id="coop" class="coop" hidden>
+<small>Multiplayer mode</small><h2>Dub together</h2>
+<button id="coop-open">Open multiplayer <span aria-hidden="true">→</span></button>
+</section>
+<div id="order" hidden><span>Recording order</span>
+<button id="video-order" aria-pressed="true">Video order</button>
+<button id="cast-order" aria-pressed="false">By character</button>
+<select id="cast-filter" aria-label="Filter by character" hidden></select>
+<span id="pack-name"></span><span id="count"></span>
+</div>
+<section class="panel monitor">
+<div id="screen">
+<img id="scene" alt=""><video id="movie" muted playsinline hidden></video>
+<small id="counter"></small><button id="full" aria-label="Fullscreen"><i data-i="full"></i></button>
+<div id="caption"></div>
+<div id="empty-screen"><small>No signal / No pack loaded</small>
+<button id="upload" class="box">Import a pack ZIP</button>
+<button id="demo" class="text-link">Try the sample pack</button></div>
+</div>
+<div class="bezel"><span>Frame hold</span><div></div></div>
+<div class="readout"><span id="monitor-status">Waiting for a pack</span><span id="tag" hidden>DEMO PACK</span></div>
+</section>
+<div class="deck">
+<div class="row labels"><b>Overlap waveform</b><span>Original</span><span>Your take</span><time></time></div>
+<div id="wave"><svg viewBox="0 0 720 70" preserveAspectRatio="none"><path id="orig"/><path id="dub"/></svg><div id="cursor"></div></div>
+<div class="row mix"><button id="adjust"><i data-i="sliders"></i>Volume and recording timing</button><span id="status" role="status"></span></div>
+</div>
+<aside class="panel transport">
+<div class="summary"><small id="clip-status">00/0</small><div id="track"><div></div></div></div>
+<div class="controls">
+<button id="hear" class="box"><i data-i="play"></i>Hear clip</button>
+<button id="record" class="box"><i data-i="mic"></i><b>Start recording</b><kbd>R</kbd></button>
+<button id="take" class="box"><i data-i="play"></i>Play recording</button>
+<div class="row clip-navigation">
+<button id="prev" class="box" aria-label="Previous line"><i data-i="left"></i></button>
+<button id="next" class="box" aria-label="Next line">Next clip <i data-i="right"></i></button>
+</div>
+<button id="preview" class="box"><i data-i="play"></i>Watch dub</button>
+<button id="mic" class="box"><i data-i="settings"></i>Mic settings</button>
+<button id="export" class="box"><i data-i="down"></i>Export</button>
+<label class="toggle"><input id="hear-during" type="checkbox"> Play original audio during recording</label>
+</div>
+</aside>
+<section class="pack-list">
+<h2>Your packs</h2>
+<button id="upload-footer" class="box"><i data-i="up"></i>Upload pack ZIP</button>
+<div id="lines"></div>
+</section>
+</div>
+</main>
+<button id="quick-recordings" class="box quick">Recordings</button>
+<button id="quick-packs" class="box quick">Packs</button>
+<section id="account-page" hidden aria-labelledby="account-heading">
+<header class="account-nav"><div><span class="wordmark"><i data-i="logo"></i><strong>Voice<span>Math</span></strong></span><button id="account-maker">Pack Maker ↗</button><button id="account-back">Studio</button></div></header>
+<div class="account-content"><h1 id="account-heading">My account</h1>
+<div id="account-view">
+<div class="account-avatar" aria-hidden="true"><i data-i="person"></i></div>
+<h2 id="signin-heading">Sign in to your account</h2>
+<button id="credentials" class="box">Continue with VoiceMath</button>
+<form id="account-form" hidden>
+<label>Username <input name="name" autocomplete="username" required minlength="3" maxlength="24"></label>
+<label>Password <input name="password" autocomplete="current-password" type="password" required minlength="12" maxlength="128"></label>
+<div class="room-actions"><button class="box" value="login">Sign in</button><button class="box" value="register">Create account</button></div>
+</form>
+<div id="profile" hidden><p>Signed in as <b id="profile-name"></b></p><button id="logout" class="box">Sign out</button></div>
+<p id="account-message" role="status"></p>
+</div></div>
+<footer class="account-footer"><button id="account-footer-back">Studio</button><span>My account</span></footer>
+</section>
+<dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
+<dialog id="online" aria-labelledby="online-title">
+<button id="online-close" aria-label="Close">×</button><h2 id="online-title">Account</h2>
+<section id="rooms-view" hidden>
+<div id="room-auth"><p>Sign in to create or join a room.</p><button id="rooms-signin" class="box">Continue with VoiceMath</button></div>
+<form id="join-form">
+<div class="room-actions" aria-label="Room action"><button id="create-tab" type="button" aria-pressed="true">Create room</button><button id="join-tab" type="button" aria-pressed="false">Join room</button></div>
+<label id="room-code" hidden>Room code <input name="code" maxlength="8" autocomplete="off" spellcheck="false" placeholder="Room code"></label>
+<div class="room-pack"><b>Voice pack</b><span id="room-pack-name"></span><button id="room-import" type="button" class="box">Import ZIP</button></div>
+<label><input name="share" type="checkbox" required> Share my room recordings with the other players.</label>
+<button class="box room-submit" value="create">Create room</button>
+</form>
+<section id="lobby" hidden></section>
+</section>
+<p id="online-message" role="status"></p>
+</dialog>
+<script type="module" src="app.js"></script></body></html>

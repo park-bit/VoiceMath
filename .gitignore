@@ -1,0 +1,8 @@
+.voicemath/
+.voicemath-server*.log
+/*.png
+/VoiceMath.html
+/tests/reference-view.py
+__pycache__/
+.env
+.env.*
