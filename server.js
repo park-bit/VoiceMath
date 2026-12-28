@@ -235,10 +235,11 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const directory=process.env.VOICEMATH_DATA||'.voicemath'
   mkdirSync(directory,{recursive:true})
-  const host=process.env.VOICEMATH_HOST||'127.0.0.1'
+  const onRender=process.env.RENDER_SERVICE_TYPE==='web'
+  const host=process.env.VOICEMATH_HOST||(onRender?'0.0.0.0':'127.0.0.1')
   const port=Number(process.env.PORT||8040)
   studioServer(directory+'/accounts.sqlite',{
-    secure:process.env.VOICEMATH_HTTPS==='1',
+    secure:process.env.VOICEMATH_HTTPS==null ? onRender : process.env.VOICEMATH_HTTPS==='1',
     gameBananaOptions:{approved:process.env.VOICEMATH_GAMEBANANA_FILES||''}
   })
     .listen(port,host,()=>console.log('VoiceMath listening on '+host+':'+port))
