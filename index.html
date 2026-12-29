@@ -9,6 +9,7 @@
 </head><body>
 <header><nav>
 <button id="studio" class="wordmark" aria-label="VoiceMath home"><i data-i="logo"></i><strong>Voice<span>Math</span></strong></button>
+<button id="nav-packs" hidden>Browse packs</button>
 <button id="rooms" hidden>Multiplayer</button>
 <button id="maker"><i data-i="film"></i>Dub pack maker</button>
 <button id="help">How to play</button>
@@ -83,13 +84,13 @@
 </section>
 </div>
 </main>
-<button id="quick-recordings" class="box quick">Recordings</button>
-<button id="quick-packs" class="box quick">Packs</button>
-<dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
-<dialog id="gb-dialog" aria-labelledby="gb-title">
-<button id="gb-close" aria-label="Close">×</button>
-<h2 id="gb-title">GameBanana Dub Mode</h2>
+<section id="packs-page" hidden aria-labelledby="gb-title">
+<div class="packs-header">
+<div>
+<button id="gb-back-studio" type="button" class="text-link">← Back to studio</button>
+<h1 id="gb-title">GameBanana Dub Mode</h1>
 <p class="gb-sub">Connected to <a href="https://gamebanana.com/mods/cats/44064" target="_blank" rel="noopener">Dub Mode mods</a>. Packs download directly on the server.</p>
+</div>
 <form id="gb-search">
 <input name="q" type="search" aria-label="Search GameBanana packs" placeholder="Search packs">
 <select name="sort" aria-label="Sort packs">
@@ -99,6 +100,7 @@
 </select>
 <button class="box">Search</button>
 </form>
+</div>
 <div class="gb-status-row"><p id="gb-status" role="status"></p><button id="gb-show-progress" type="button" class="box" hidden>View progress</button><button id="gb-cancel" type="button" class="box" hidden>Cancel</button></div>
 <div id="gb-files" hidden></div>
 <section id="gb-progress" hidden aria-live="polite">
@@ -129,7 +131,10 @@
 <span id="gb-page-label"></span>
 <button id="gb-next" type="button" class="box">Next</button>
 </div>
-</dialog>
+</section>
+<button id="quick-recordings" class="box quick">Recordings</button>
+<button id="quick-packs" class="box quick">Packs</button>
+<dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
 <dialog id="online" aria-labelledby="online-title">
 <button id="online-close" aria-label="Close">×</button><h2 id="online-title">Multiplayer Mode</h2>
 <section id="rooms-view">

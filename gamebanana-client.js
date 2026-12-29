@@ -93,8 +93,10 @@ function wait(ms, signal) {
 }
 
 export function gameBananaBrowser(onImport) {
-  const dialog = document.getElementById('gb-dialog')
-  if (!dialog) return { open: () => {} }
+  const pageEl = document.getElementById('packs-page')
+  if (!pageEl) return { open: () => {}, close: () => {} }
+  const navButton = document.getElementById('nav-packs')
+  const backButton = document.getElementById('gb-back-studio')
   const form = document.getElementById('gb-search')
   const status = document.getElementById('gb-status')
   const cancelButton = document.getElementById('gb-cancel')
@@ -127,6 +129,50 @@ export function gameBananaBrowser(onImport) {
   let selectedCard
   let controller
   let hasActiveJob = false
+  let loadedOnce = false
+
+  const isPacksPath = () => /^\/packs\/?$/.test(location.pathname)
+
+  function syncUrl() {
+    if (!isPacksPath()) return
+    const params = new URLSearchParams()
+    const q = form.elements.q.value.trim()
+    const sort = form.elements.sort.value
+    if (q) params.set('q', q)
+    if (sort && sort !== 'new') params.set('sort', sort)
+    if (page > 1) params.set('page', String(page))
+    const query = params.toString()
+    history.replaceState(null, '', '/packs/' + (query ? '?' + query : ''))
+  }
+
+  function readUrl() {
+    const params = new URLSearchParams(location.search)
+    form.elements.q.value = params.get('q') || ''
+    const sort = params.get('sort')
+    if (sort && ['new', 'default', 'updated'].includes(sort)) form.elements.sort.value = sort
+    const parsedPage = Number(params.get('page'))
+    return Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1
+  }
+
+  function renderPage() {
+    const open = isPacksPath()
+    pageEl.hidden = !open
+    document.body.classList.toggle('show-packs', open)
+    if (navButton) {
+      if (open) navButton.setAttribute('aria-current', 'page')
+      else navButton.removeAttribute('aria-current')
+    }
+    if (open && !loadedOnce) {
+      loadedOnce = true
+      fetchList(readUrl())
+    }
+  }
+
+  function navigate(path) {
+    if (location.pathname !== path) history.pushState(null, '', path)
+    renderPage()
+    window.scrollTo(0, 0)
+  }
 
   function showMode(mode) {
     const isProgress = mode === 'progress'
@@ -226,19 +272,12 @@ export function gameBananaBrowser(onImport) {
     status.textContent = 'Cancelled.'
   }
 
-  document.getElementById('gb-close').onclick = () => dialog.close()
+  backButton.onclick = () => navigate('/')
   cancelButton.onclick = cancelActive
   progCancel.onclick = cancelActive
   progBack.onclick = () => showMode('list')
   showProgressButton.onclick = () => showMode('progress')
-
-  dialog.addEventListener('close', () => {
-    controller?.abort()
-    controller = null
-    hasActiveJob = false
-    setBusy(false)
-    showMode('list')
-  })
+  window.addEventListener('popstate', renderPage)
 
   function setBusy(busy, card) {
     grid.classList.toggle('gb-busy', busy)
@@ -298,7 +337,8 @@ export function gameBananaBrowser(onImport) {
         statStage.textContent = 'Ready'
         statPct.textContent = '100%'
         onImport(project)
-        dialog.close()
+        showMode('list')
+        navigate('/')
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -367,6 +407,7 @@ export function gameBananaBrowser(onImport) {
   async function fetchList(nextPage = 1) {
     const signal = resetAbort()
     page = nextPage
+    syncUrl()
     filesBox.hidden = true
     status.textContent = 'Loading GameBanana Dub Mode packs…'
     prevButton.disabled = nextButton.disabled = true
@@ -415,6 +456,7 @@ export function gameBananaBrowser(onImport) {
       prevButton.disabled = page <= 1
       nextButton.disabled = data.complete || page >= totalPages || !data.mods.length
       status.textContent = data.mods.length ? '' : 'No matching Dub Mode packs found.'
+      window.scrollTo(0, 0)
     } catch (error) {
       if (!signal.aborted) {
         grid.replaceChildren()
@@ -431,11 +473,15 @@ export function gameBananaBrowser(onImport) {
   prevButton.onclick = () => { if (page > 1) fetchList(page - 1) }
   nextButton.onclick = () => fetchList(page + 1)
 
+  if (location.protocol !== 'file:') renderPage()
+
   return {
     open() {
-      showMode('list')
-      if (!dialog.open) dialog.showModal()
-      fetchList(page)
+      showMode(hasActiveJob ? 'progress' : 'list')
+      navigate('/packs/')
+    },
+    close() {
+      if (isPacksPath()) navigate('/')
     }
   }
 }

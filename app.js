@@ -146,7 +146,7 @@ function update(){
  $('prev').disabled=position<=0
  $('next').disabled=position>=order.length-1
  $('record').disabled=!recording&&!online.canRecord(index)
- for(const id of ['browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
+ for(const id of ['nav-packs','browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
 }
 function draw(id,values){
  $(id).setAttribute('d',values.map((v,i)=>{
@@ -303,7 +303,8 @@ function applyImportedPack(imported){
 }
 const gbBrowser=gameBananaBrowser(applyImportedPack)
 if(serverMode){
- for(const id of ['browse-gb','library-gb'])$(id).hidden=false
+ for(const id of ['nav-packs','browse-gb','library-gb'])$(id).hidden=false
+ $('nav-packs').onclick=()=>gbBrowser.open()
  $('browse-gb').onclick=()=>gbBrowser.open()
  $('library-gb').onclick=()=>{closeLibrary();gbBrowser.open()}
 }
@@ -343,7 +344,7 @@ window.ondrop=e=>{
  e.preventDefault()
  if(!document.querySelector('dialog[open]'))importFile(e.dataTransfer.files[0])
 }
-$('studio').onclick=()=>{halt();window.scrollTo(0,0)}
+$('studio').onclick=()=>{halt();gbBrowser.close?.();window.scrollTo(0,0)}
 $('maker').onclick=()=>{halt();openMaker(load)}
 $('make-link').onclick=()=>$('maker').click()
 $('guide').onclick=()=>$('help').click()
@@ -456,7 +457,7 @@ $('export').onclick=()=>{
 }
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!$('library-drawer').hidden&&!document.querySelector('dialog[open]'))closeLibrary()
- if(!project||e.repeat||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]'))return
+ if(!project||e.repeat||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]')||document.body.classList.contains('show-packs'))return
  const id={KeyR:'record',ArrowLeft:'prev',ArrowRight:'next',Space:'hear'}[e.code]
  if(id){e.preventDefault();$(id).click()}
  if(e.key==='Escape')recording?stop():halt()

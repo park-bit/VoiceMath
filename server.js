@@ -43,7 +43,7 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
 
   async function handle(req,res) {
     const url = new URL(req.url,'http://localhost')
-    const path = url.pathname==='/' ? '/index.html' : url.pathname
+    const path = ['/','/packs','/packs/'].includes(url.pathname) ? '/index.html' : url.pathname
     if (req.method==='GET' && assets.has(path)) {
       res.setHeader('Content-Type',mime[path.split('.').pop()])
       res.end(assets.get(path))
