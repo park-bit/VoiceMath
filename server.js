@@ -1,14 +1,11 @@
 import { createServer } from 'node:http'
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
-import { readFileSync, mkdirSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
-import { promisify } from 'node:util'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { gameBananaImporter, profileId } from './gamebanana.js'
 
-const derive = promisify(scrypt)
 const day = 86400000
 const mediaTypes = new Set(['audio/webm','audio/ogg','audio/mp4','audio/wav'])
 const mime = { html:'text/html', js:'text/javascript', css:'text/css', wav:'audio/wav', svg:'image/svg+xml' }
@@ -28,25 +25,27 @@ async function read(req, limit) {
   return Buffer.concat(chunks)
 }
 
-export function studioServer(database, {secure=false, gameBananaOptions={}}={}) {
-  const db = new DatabaseSync(database)
-  db.exec('CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, salt TEXT, digest BLOB); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, name TEXT, expires INTEGER)')
+function cleanName(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 24)
+}
+
+export function studioServer({secure=false, gameBananaOptions={}}={}) {
+  const sessions = new Map()
   const rooms = new Map()
-  const attempts = new Map()
   const gameBanana = gameBananaImporter(gameBananaOptions)
   let transfers=0
   const cleanup = setInterval(()=>{
     const now = Date.now()
     for (const [code,room] of rooms) if (room.expires<=now) rooms.delete(code)
-    for (const [key,entry] of attempts) if (entry.until<=now) attempts.delete(key)
-    db.prepare('DELETE FROM sessions WHERE expires<=?').run(now)
+    for (const [token,session] of sessions) if (session.expires<=now) sessions.delete(token)
     gameBanana.sweep()
   },60000)
   cleanup.unref()
 
   async function handle(req,res) {
     const url = new URL(req.url,'http://localhost')
-    const path = ['/', '/user/'].includes(url.pathname) ? '/index.html' : url.pathname
+    const path = url.pathname==='/' ? '/index.html' : url.pathname
     if (req.method==='GET' && assets.has(path)) {
       res.setHeader('Content-Type',mime[path.split('.').pop()])
       res.end(assets.get(path))
@@ -59,7 +58,9 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
       if (req.headers.origin!==expected) fail(403,'Use the studio from its own address.')
     }
     const token = /(?:^|;\s*)vm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
-    const user = token && db.prepare('SELECT name FROM sessions WHERE token=? AND expires>?').get(token,Date.now())?.name
+    const now = Date.now()
+    let session = token && sessions.get(token)
+    if (session?.expires<=now) { sessions.delete(token); session=null }
     const post = req.method==='POST'
     const json = async () => {
       try { return JSON.parse(await read(req,32768)) }
@@ -70,47 +71,27 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
       res.end(JSON.stringify(object))
     }
     const cookie = (value,age) => res.setHeader('Set-Cookie','vm_session='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(secure?'; Secure':''))
-    if (path==='/api/health' && req.method==='GET') return send({ok:true})
-    if (path==='/api/account' && req.method==='GET') return send({user:user||null})
-    if (path==='/api/logout' && post) {
-      if(token) db.prepare('DELETE FROM sessions WHERE token=?').run(token)
-      cookie('',0)
-      return send({})
-    }
-    if (post && ['/api/register','/api/login'].includes(path)) {
-      const key=req.socket.remoteAddress
-      const now=Date.now()
-      let attempt=attempts.get(key)
-      if (!attempt || attempt.until<=now) {
-        attempt={until:now+60000,count:0}
-        attempts.set(key,attempt)
+    const ensureSession = () => {
+      if (session) {
+        session.expires = now + day
+        return session.id
       }
-      if (++attempt.count>20) fail(429,'Try again in a minute.')
-      const body=await json()
-      const name=typeof body?.name==='string' ? body.name.trim().toLowerCase() : ''
-      const password=body?.password
-      if (!/^[a-z0-9_-]{3,24}$/.test(name) || typeof password!=='string' || password.length<12 || password.length>128)
-        fail(400,'Use a 3–24 character username and a password of 12–128 characters.')
-      const account=db.prepare('SELECT * FROM users WHERE name=?').get(name)
-      const salt=account?.salt || randomBytes(16).toString('hex')
-      const digest=await derive(password,salt,64)
-      if (path==='/api/register') {
-        const result=db.prepare('INSERT OR IGNORE INTO users VALUES (?,?,?)').run(name,salt,digest)
-        if (!result.changes) fail(409,'That username is already registered.')
-      } else if (!account || !timingSafeEqual(digest,account.digest)) fail(401,'Incorrect username or password.')
-      if(token) db.prepare('DELETE FROM sessions WHERE token=?').run(token)
-      const next=randomBytes(32).toString('hex')
-      db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(next,name,now+7*day)
-      cookie(next,7*86400)
-      return send({user:name})
+      if (sessions.size>=2048) {
+        for (const [key,entry] of sessions) if (entry.expires<=now) sessions.delete(key)
+        if (sessions.size>=2048) fail(429,'Too many active sessions. Try again later.')
+      }
+      const next = randomBytes(32).toString('hex')
+      session = {id:randomBytes(8).toString('hex'),expires:now+day}
+      sessions.set(next,session)
+      cookie(next,86400)
+      return session.id
     }
+    if (path==='/api/health' && req.method==='GET') return send({ok:true})
     if (path==='/api/gamebanana/profile' && post) {
-      if (!user) fail(401,'Sign in to import from GameBanana.')
       const body=await json()
       return send(await gameBanana.profile(profileId(body?.url)))
     }
     if (path==='/api/gamebanana/import' && post) {
-      if (!user) fail(401,'Sign in to import from GameBanana.')
       if (transfers>=1) fail(429,'The import server is busy. Try again shortly.')
       transfers++
       const controller=new AbortController()
@@ -128,65 +109,72 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
         transfers--
       }
     }
-    if (!user) fail(401,'Sign in to use multiplayer.')
 
     const body = post && !path.endsWith('/take') ? await json() : null
     const code = String(body?.code || url.searchParams.get('code') || '').toUpperCase()
     let room = rooms.get(code)
-    if (room?.expires<=Date.now()) { rooms.delete(code); room=null }
-    const state = room => ({
-      code:room.code, host:room.host, pack:room.pack, speakers:room.speakers, started:room.started,
-      players:[...room.players].map(([name,player])=>({name,...player})),
+    if (room?.expires<=now) { rooms.delete(code); room=null }
+    const state = (room,viewer) => ({
+      code:room.code, host:room.host, you:viewer, pack:room.pack, speakers:room.speakers, started:room.started,
+      players:[...room.players].map(([id,player])=>({id,...player})),
       takes:Object.fromEntries([...room.takes].map(([cue,take])=>[cue,take.id]))
     })
     if (path==='/api/create' && post) {
       const {pack,speakers}=body||{}
       if (!/^[a-f0-9]{64}$/.test(pack) || !Array.isArray(speakers) || !speakers.length ||
           speakers.length>300 || speakers.some(s=>typeof s!=='string'||!s||s.length>100)) fail(400,'Choose a supported voice pack.')
-      if (rooms.size>=64 || [...rooms.values()].filter(entry=>entry.host===user).length>=3)
+      const playerId=ensureSession()
+      if (rooms.size>=64 || [...rooms.values()].filter(entry=>entry.host===playerId).length>=3)
         fail(409,'Room limit reached. Close an existing room first.')
       let invite
       do { invite=randomBytes(4).toString('hex').toUpperCase() } while (rooms.has(invite))
-      room={code:invite,host:user,pack,speakers,started:false,players:new Map(),takes:new Map(),expires:Date.now()+day}
-      room.players.set(user,{roles:[],ready:false})
+      room={code:invite,host:playerId,pack,speakers,started:false,players:new Map(),takes:new Map(),expires:now+day,nextPlayer:1}
+      room.players.set(playerId,{name:cleanName(body?.name)||'Player '+room.nextPlayer++,roles:[],ready:false})
       rooms.set(invite,room)
-      return send(state(room))
+      return send(state(room,playerId))
     }
     if (!room) fail(404,'Room expired or the code is incorrect.')
     if (path==='/api/join' && post) {
       if (body.pack!==room.pack) fail(409,'Load the same voice pack as the host.')
-      if (!room.players.has(user)) {
+      const playerId=ensureSession()
+      const displayName=cleanName(body?.name)
+      if (!room.players.has(playerId)) {
         if (room.started || room.players.size>=12) fail(409,'This room is already running or full.')
-        room.players.set(user,{roles:[],ready:false})
+        room.players.set(playerId,{name:displayName||'Player '+room.nextPlayer++,roles:[],ready:false})
+      } else if (displayName) {
+        room.players.get(playerId).name=displayName
       }
-      return send(state(room))
+      return send(state(room,playerId))
     }
-    const player=room.players.get(user)
+    if (!session) fail(401,'Join this room first.')
+    const playerId=session.id
+    const player=room.players.get(playerId)
     if (!player) fail(403,'Join this room first.')
-    if (path==='/api/room' && req.method==='GET') return send(state(room))
+    session.expires=now+day
+    if (path==='/api/room' && req.method==='GET') return send(state(room,playerId))
     if (path==='/api/leave' && post) {
-      if (user===room.host) rooms.delete(room.code)
+      if (playerId===room.host) rooms.delete(room.code)
       else {
-        room.players.delete(user)
+        room.players.delete(playerId)
         if (room.started) room.players.get(room.host).roles.push(...player.roles)
       }
       return send({})
     }
     if (path==='/api/roles' && post) {
       const roles=body.roles
-      const taken=[...room.players].filter(([name])=>name!==user).flatMap(([,p])=>p.roles)
+      const taken=[...room.players].filter(([id])=>id!==playerId).flatMap(([,p])=>p.roles)
       if (room.started || !Array.isArray(roles) || roles.length>room.speakers.length ||
           roles.some(role=>!room.speakers.includes(role)||taken.includes(role))) fail(409,'One or more roles are unavailable.')
       player.roles=[...new Set(roles)]
       player.ready=Boolean(body.ready && roles.length)
-      return send(state(room))
+      return send(state(room,playerId))
     }
     if (path==='/api/start' && post) {
       const players=[...room.players.values()]
-      if (user!==room.host || room.started || !players.every(p=>p.ready) ||
+      if (playerId!==room.host || room.started || !players.every(p=>p.ready) ||
           !room.speakers.every(role=>players.some(p=>p.roles.includes(role)))) fail(409,'Assign all roles and wait for the cast to be ready.')
       room.started=true
-      return send(state(room))
+      return send(state(room,playerId))
     }
     if (path==='/api/take') {
       const cueText=url.searchParams.get('cue')
@@ -198,11 +186,11 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
         if (!mediaTypes.has(mime)) fail(415,'Unsupported audio format.')
         const bytes=await read(req,4*1024*1024)
         if (!bytes.length) fail(400,'Empty take.')
-        if (rooms.get(code)!==room || room.players.get(user)!==player) fail(409,'Your room membership changed.')
+        if (rooms.get(code)!==room || room.players.get(playerId)!==player) fail(409,'Your room membership changed.')
         const occupied=[...rooms.values()].reduce((total,entry)=>total+[...entry.takes.values()].reduce((sum,take)=>sum+take.bytes.length,0),0)
         if (occupied+bytes.length-(room.takes.get(cue)?.bytes.length||0)>128*1024*1024) fail(507,'Room recording storage is full.')
         room.takes.set(cue,{id:randomUUID(),mime,bytes})
-        return send(state(room))
+        return send(state(room,playerId))
       }
       const take=room.takes.get(cue)
       if (req.method==='GET' && take?.id===url.searchParams.get('id')) {
@@ -228,17 +216,15 @@ export function studioServer(database, {secure=false, gameBananaOptions={}}={}) 
       res.end(JSON.stringify({error:error.status?error.message:'The server could not complete the request.'}))
     })
   })
-  server.once('close',()=>{clearInterval(cleanup);db.close()})
+  server.once('close',()=>clearInterval(cleanup))
   return server
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const directory=process.env.VOICEMATH_DATA||'.voicemath'
-  mkdirSync(directory,{recursive:true})
   const onRender=process.env.RENDER_SERVICE_TYPE==='web'
   const host=process.env.VOICEMATH_HOST||(onRender?'0.0.0.0':'127.0.0.1')
   const port=Number(process.env.PORT||8040)
-  studioServer(directory+'/accounts.sqlite',{
+  studioServer({
     secure:process.env.VOICEMATH_HTTPS==null ? onRender : process.env.VOICEMATH_HTTPS==='1',
     gameBananaOptions:{approved:process.env.VOICEMATH_GAMEBANANA_FILES||''}
   })

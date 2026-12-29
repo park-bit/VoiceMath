@@ -18,7 +18,7 @@ strong span{color:var(--accent)}
 nav #maker,nav #rooms,.coop button{background:var(--accent);color:var(--ink);border-color:transparent;min-height:38px}
 nav #rooms{background:var(--raised);border-color:var(--border);color:var(--accent)}
 nav #help{font-size:13px;color:var(--muted)}
-nav #account,.rail button{background:var(--panel);border:1px solid var(--border);min-height:36px}
+.rail button{background:var(--panel);border:1px solid var(--border);min-height:36px}
 .rail{position:fixed;top:65px;bottom:0;left:0;width:52px;display:flex;flex-direction:column;gap:9px;padding:11px 6px;background:var(--surface);border-right:1px solid var(--border)}
 .rail button{height:40px;color:var(--muted)}
 #library-drawer{position:fixed;z-index:1;left:52px;top:65px;bottom:0;width:360px;background:var(--surface);border-right:1px solid var(--border);padding:16px;color:var(--muted);overflow:auto}
@@ -125,8 +125,6 @@ dialog h2{font-size:21px;padding-right:42px;margin:5px 0 17px}
 .gamebanana-import input,.gamebanana-import select{display:block;width:100%;margin-top:4px;padding:8px;border:1px solid var(--border);background:var(--panel);border-radius:4px}
 .gamebanana-import p{color:var(--muted);font-size:12px}
 #rooms-view{border-top:1px solid var(--border);padding-top:10px}
-#room-auth p{color:var(--muted);font-size:12px;margin-bottom:10px}
-#rooms-view #rooms-signin{width:100%;height:44px;background:#fff;color:#211731;border:1px solid #aaa;font-size:14px;font-weight:500}
 .room-actions{display:flex;gap:8px;flex-wrap:wrap}
 .room-actions button{flex:1}
 .room-actions [aria-pressed=true]{background:var(--raised);color:var(--accent);border-color:var(--outline)}
@@ -134,30 +132,10 @@ dialog h2{font-size:21px;padding-right:42px;margin:5px 0 17px}
 .room-pack b{color:var(--accent);text-transform:uppercase;font-size:10px}
 .room-pack span{grid-column:1}
 .room-pack button{grid-column:2;grid-row:1/3}
-#room-code input,#library-filter{display:block;width:100%;margin-top:4px;padding:9px;border:1px solid var(--border);background:var(--panel);border-radius:3px}
+#player-name input,#room-code input,#library-filter{display:block;width:100%;margin-top:4px;padding:9px;border:1px solid var(--border);background:var(--panel);border-radius:3px}
 #lobby .box{margin:4px 6px 4px 0}
 #lobby fieldset{margin:8px 0;border:1px solid var(--border);display:grid;gap:3px}
 #online-message:not(:empty){margin-top:10px;color:var(--warm)}
-.show-account>header,.show-account>main,.show-account>.rail,.show-account>.quick{display:none}
-.show-account #library-drawer{display:none}
-#account-page{min-height:100vh;display:flex;flex-direction:column;background:#f5f1fa;color:#231c35;color-scheme:light}
-.account-nav{background:#fff;border-bottom:1px solid #e1d8ee}
-.account-nav div,.account-footer{width:min(1088px,calc(100% - 36px));margin:auto;display:flex;align-items:center;gap:12px;min-height:71px}
-.account-nav .wordmark{margin-right:auto}.account-nav strong{font-size:22px}
-.account-nav strong span{color:#6842b2}
-.account-nav button,.account-footer button{color:#554568;font-weight:500}
-.account-content{flex:1;width:min(768px,calc(100% - 36px));margin:40px auto}
-.account-content h1{font-size:24px;letter-spacing:.01em}
-#account-view{max-width:336px;margin:66px auto 0;text-align:center}
-.account-avatar{margin:0 auto 33px;display:grid;place-items:center;width:64px;height:64px;border-radius:50%;background:#eae0fb;color:#6842b2;font-size:31px}
-#account-view h2{font-size:20px;margin-bottom:34px}
-.account-avatar i,.account-avatar svg{width:27px;height:27px}
-#account-view .box,#account-form input{background:#fff;color:#231c35;border:1px solid #d8cbe8;border-radius:6px}
-#credentials{width:100%;height:48px;font-weight:600}
-#account-form{display:grid;gap:12px;text-align:left}
-#account-form input{width:100%;margin-top:4px;padding:10px}
-#profile p,#account-message{margin:12px 0}
-.account-footer{border-top:1px solid #e1d8ee;color:#685180;justify-content:space-between}
 @media(min-width:1100px){
  .library-open main{margin-left:max(429px,calc((100% - 1040px + 360px)/2));width:min(1040px,calc(100% - 452px))}
 }
@@ -167,7 +145,7 @@ dialog h2{font-size:21px;padding-right:42px;margin:5px 0 17px}
  nav #studio strong{font-size:16px}
  nav #studio i{width:30px;height:30px}
  nav #studio i svg{width:18px;height:18px}
- nav #rooms,nav #maker,nav #help,nav #account{font-size:10px;padding:6px}
+ nav #rooms,nav #maker,nav #help{font-size:10px;padding:6px}
  nav #maker i{display:none}
  nav #studio{gap:5px}
  nav #help{display:none}

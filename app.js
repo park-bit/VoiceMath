@@ -7,7 +7,6 @@ import {gameBananaForm} from './gamebanana-client.js'
 
 const $ = id => document.getElementById(id)
 const icons = {
- person:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM5 22v-2a7 7 0 0 1 14 0v2',
  logo:'M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4',
  studio:'M3 10v4m5-9v14m4-17v20m4-15v10m5-7v4',
  library:'M4 4v16m5-16v16m5-15 5 15',
@@ -454,7 +453,6 @@ document.addEventListener('keydown',e=>{
 const online=collaboration({
  project:()=>project,
  importPack:openImport,
- openMaker:()=>$('maker').click(),
  enter:current=>{
   closeLibrary()
   soloProject=current

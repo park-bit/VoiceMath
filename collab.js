@@ -1,15 +1,11 @@
-export function collaboration({ project, enter, leave, sync, error, busy, importPack, openMaker }) {
+export function collaboration({ project, enter, leave, sync, error, busy, importPack }) {
   const dialog = document.querySelector('#online')
-  const accountButton = document.querySelector('#account')
   const roomsButton = document.querySelector('#rooms')
-  const accountPage = document.querySelector('#account-page')
-  const roomsView = document.querySelector('#rooms-view')
   const message = document.querySelector('#online-message')
   const lobby = document.querySelector('#lobby')
-  let user, room, pending = false, applied = new Map(), timer
-  let credentialsOpen=false, returnToRooms=false
-  const accountForm = document.querySelector('#account-form')
+  let room, pending = false, applied = new Map(), timer
   const joinForm = document.querySelector('#join-form')
+  try { joinForm.elements.name.value = localStorage.getItem('voicemath_name') || '' } catch {}
 
   async function request(path, data) {
     const binary = data instanceof Blob
@@ -21,7 +17,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     const type=response.headers.get('Content-Type')||''
     if (!type.includes('application/json')) {
       if (response.ok && type.startsWith('audio/')) return response.blob()
-      throw new Error('Start the VoiceMath server to use accounts and rooms.')
+      throw new Error('Start the VoiceMath server to use multiplayer rooms.')
     }
     const result=await response.json()
     if (!response.ok) throw Object.assign(new Error(result.error),{status:response.status})
@@ -43,26 +39,9 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
 
   function status(text) {
     message.textContent=text
-    document.querySelector('#account-message').textContent=text
   }
-  function route(path) {
-    history.pushState(null,'',path)
-    renderPage()
-  }
-  function renderPage() {
-    accountPage.hidden=location.pathname!=='/user/'
-    document.body.classList.toggle('show-account',!accountPage.hidden)
-    draw()
-  }
-  function show(view) {
+  function show() {
     status('')
-    if(view==='account'){
-      if(dialog.open)dialog.close()
-      route('/user/')
-      return
-    }
-    roomsView.hidden=false
-    dialog.querySelector('h2').textContent='Multiplayer Mode'
     if(!dialog.open) dialog.showModal()
     draw()
   }
@@ -75,15 +54,8 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     return control
   }
   function draw() {
-    accountButton.textContent=user||'Login'
     roomsButton.textContent=room?'Room '+room.code:'Multiplayer'
-    accountForm.hidden=!!user||!credentialsOpen
-    document.querySelector('#credentials').hidden=!!user||credentialsOpen
-    document.querySelector('#signin-heading').hidden=!!user
-    document.querySelector('#profile').hidden=!user
-    document.querySelector('#profile-name').textContent=user||''
-    joinForm.hidden=!!room||!user
-    document.querySelector('#room-auth').hidden=!!user
+    joinForm.hidden=!!room
     document.querySelector('#room-pack-name').textContent=project()?.name||'No pack selected'
     lobby.hidden=!room
     if (!room) return
@@ -99,12 +71,13 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     const cast=document.createElement('ul')
     for (const player of room.players) {
       const item=document.createElement('li')
-      item.textContent=player.name+(player.name===room.host?' (host)':'')+
+      item.textContent=player.name+(player.id===room.host?' (host)':'')+
         (player.roles.length?' · '+player.roles.join(', '):'')+(player.ready?' · Ready':'')
       cast.append(item)
     }
     lobby.append(cast)
-    const me=room.players.find(p=>p.name===user)
+    const me=room.players.find(p=>p.id===room.you)
+    if (!me) return
     if (!room.started) {
       const roles=document.createElement('fieldset')
       const legend=document.createElement('legend')
@@ -115,7 +88,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
         const check=document.createElement('input')
         check.type='checkbox'
         check.checked=me.roles.includes(role)
-        check.disabled=room.players.some(p=>p.name!==user && p.roles.includes(role))
+        check.disabled=room.players.some(p=>p.id!==room.you && p.roles.includes(role))
         check.onchange=()=>run(async()=>{
           const chosen=check.checked?[...me.roles,role]:me.roles.filter(value=>value!==role)
           room=await request('roles',{code:room.code,roles:chosen,ready:false})
@@ -127,7 +100,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
         if (!me.roles.length) throw new Error('Choose at least one role.')
         room=await request('roles',{code:room.code,roles:me.roles,ready:!me.ready})
       }))
-      if (user===room.host) lobby.append(button('Start recording',async()=>{
+      if (room.you===room.host) lobby.append(button('Start recording',async()=>{
         room=await request('start',{code:room.code})
       }))
     } else {
@@ -137,7 +110,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
         recorded+' / '+room.speakers.length+' takes shared. Record the lines assigned to you.'
       lobby.append(progress,button('Back to studio',()=>dialog.close()))
     }
-    lobby.append(button(user===room.host?'Close room':'Leave room',exit))
+    lobby.append(button(room.you===room.host?'Close room':'Leave room',exit))
   }
 
   async function run(fn) {
@@ -178,7 +151,6 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     } catch (e) {
       if(e.status===401 || e.status===403 || e.status===404 && /Room expired/.test(e.message)) {
         reset()
-        if(e.status===401)user=null
         draw()
         sync()
       }
@@ -193,15 +165,9 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     return { canRecord:()=>true, active:()=>false, owns:()=>true }
   }
   document.querySelector('#online-close').onclick=()=>dialog.close()
-  accountButton.onclick=()=>show('account')
-  roomsButton.onclick=()=>show('rooms')
+  roomsButton.onclick=show
   const find=id=>document.getElementById(id)
-  for(const id of ['coop-open','room-library'])find(id).onclick=()=>show('rooms')
-  find('rooms-signin').onclick=()=>{returnToRooms=true;show('account')}
-  find('credentials').onclick=()=>{credentialsOpen=true;draw();accountForm.elements.name.focus()}
-  find('account-back').onclick=find('account-footer-back').onclick=()=>route('/')
-  find('account-maker').onclick=()=>{route('/');openMaker()}
-  window.addEventListener('popstate',renderPage)
+  for(const id of ['coop-open','room-library'])find(id).onclick=show
   find('room-import').onclick=importPack
   function showRoomMode(join){
     find('join-tab').setAttribute('aria-pressed',join)
@@ -213,24 +179,6 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   }
   find('join-tab').onclick=()=>showRoomMode(true)
   find('create-tab').onclick=()=>showRoomMode(false)
-  document.querySelector('#logout').onclick=()=>run(async()=>{
-    await exit()
-    await request('logout',{})
-    user=null
-  })
-  accountForm.onsubmit=event=>{
-    event.preventDefault()
-    const values=Object.fromEntries(new FormData(accountForm))
-    run(async()=>{
-      user=(await request(event.submitter?.value||'login',values)).user
-      accountForm.reset()
-      if(returnToRooms){
-        returnToRooms=false
-        route(invitation?'/?room='+encodeURIComponent(invitation):'/')
-        show('rooms')
-      }
-    })
-  }
   const invitation=new URL(location.href).searchParams.get('room')
   if(invitation){joinForm.elements.code.value=invitation;showRoomMode(true)}
   joinForm.onsubmit=event=>{
@@ -240,23 +188,24 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
       const current=project()
       if (room) return
       if (!current) throw new Error('Import the voice pack before creating or joining a room.')
+      const name=joinForm.elements.name.value.trim()
+      try { if(name) localStorage.setItem('voicemath_name',name); else localStorage.removeItem('voicemath_name') } catch {}
       const pack=await fingerprint(current)
       if (busy()||project()!==current) throw new Error('The selected pack changed. Please try again.')
-      room=await request(create?'create':'join',create?{pack,speakers:current.lines.map(l=>l.speaker||'Voice')}:
-        {pack,code:joinForm.elements.code.value.trim()})
+      room=await request(create?'create':'join',create?{name,pack,speakers:current.lines.map(l=>l.speaker||'Voice')}:
+        {name,pack,code:joinForm.elements.code.value.trim()})
       enter(current)
       timer=setInterval(refresh,1000)
     })
   }
-  request('account').then(result=>{
-    user=result.user
-    accountButton.hidden=roomsButton.hidden=false
+  request('health').then(()=>{
+    roomsButton.hidden=false
     find('coop').hidden=find('room-library').hidden=false
-    renderPage()
-    if(invitation) show('rooms')
+    draw()
+    if(invitation) show()
   }).catch(error)
 
-  const owns = index => !room || Boolean(room.players.find(p=>p.name===user)?.roles.includes(room.speakers[index]))
+  const owns = index => !room || Boolean(room.players.find(p=>p.id===room.you)?.roles.includes(room.speakers[index]))
   return {
     packChanged:draw,
     canRecord:index=>!pending && (!room || room.started && owns(index)),

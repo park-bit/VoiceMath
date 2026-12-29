@@ -12,7 +12,6 @@
 <button id="rooms" hidden>Multiplayer</button>
 <button id="maker"><i data-i="film"></i>Dub pack maker</button>
 <button id="help">How to play</button>
-<button id="account" hidden>Login</button>
 <input id="file" type="file" accept=".zip" hidden>
 </nav></header>
 <div class="rail" aria-label="Library">
@@ -85,30 +84,13 @@
 </main>
 <button id="quick-recordings" class="box quick">Recordings</button>
 <button id="quick-packs" class="box quick">Packs</button>
-<section id="account-page" hidden aria-labelledby="account-heading">
-<header class="account-nav"><div><span class="wordmark"><i data-i="logo"></i><strong>Voice<span>Math</span></strong></span><button id="account-maker">Pack Maker ↗</button><button id="account-back">Studio</button></div></header>
-<div class="account-content"><h1 id="account-heading">My account</h1>
-<div id="account-view">
-<div class="account-avatar" aria-hidden="true"><i data-i="person"></i></div>
-<h2 id="signin-heading">Sign in to your account</h2>
-<button id="credentials" class="box">Continue with VoiceMath</button>
-<form id="account-form" hidden>
-<label>Username <input name="name" autocomplete="username" required minlength="3" maxlength="24"></label>
-<label>Password <input name="password" autocomplete="current-password" type="password" required minlength="12" maxlength="128"></label>
-<div class="room-actions"><button class="box" value="login">Sign in</button><button class="box" value="register">Create account</button></div>
-</form>
-<div id="profile" hidden><p>Signed in as <b id="profile-name"></b></p><button id="logout" class="box">Sign out</button></div>
-<p id="account-message" role="status"></p>
-</div></div>
-<footer class="account-footer"><button id="account-footer-back">Studio</button><span>My account</span></footer>
-</section>
 <dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
 <dialog id="online" aria-labelledby="online-title">
-<button id="online-close" aria-label="Close">×</button><h2 id="online-title">Account</h2>
-<section id="rooms-view" hidden>
-<div id="room-auth"><p>Sign in to create or join a room.</p><button id="rooms-signin" class="box">Continue with VoiceMath</button></div>
+<button id="online-close" aria-label="Close">×</button><h2 id="online-title">Multiplayer Mode</h2>
+<section id="rooms-view">
 <form id="join-form">
 <div class="room-actions" aria-label="Room action"><button id="create-tab" type="button" aria-pressed="true">Create room</button><button id="join-tab" type="button" aria-pressed="false">Join room</button></div>
+<label id="player-name">Your name (optional)<input name="name" maxlength="24" autocomplete="nickname" placeholder="Player name"></label>
 <label id="room-code" hidden>Room code <input name="code" maxlength="8" autocomplete="off" spellcheck="false" placeholder="Room code"></label>
 <div class="room-pack"><b>Voice pack</b><span id="room-pack-name"></span><button id="room-import" type="button" class="box">Import ZIP</button></div>
 <label><input name="share" type="checkbox" required> Share my room recordings with the other players.</label>

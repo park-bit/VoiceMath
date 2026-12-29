@@ -11,7 +11,7 @@ test('GameBanana lookup accepts mod pages from the expected domain',()=>{
   assert.throws(()=>profileId('https://gamebanana.com/dl/12'),{status:400})
 })
 
-test('signed-in GameBanana import downloads approved files, unpacks them and reuses the cache',async()=>{
+test('GameBanana import downloads approved files, unpacks them and reuses the cache without login',async()=>{
   const original=new Blob([await readFile(new URL('../line1.wav',import.meta.url))],{type:'audio/wav'})
   const archive=await pack({name:'Test scene',lines:[{start:0,duration:3,text:'Hello',original}]})
   let downloadRequests=0
@@ -31,19 +31,14 @@ test('signed-in GameBanana import downloads approved files, unpacks them and reu
       default: assert.fail('Unexpected request '+url)
     }
   }
-  const server=studioServer(':memory:',{gameBananaOptions:{approved:'12:34',fetcher}})
+  const server=studioServer({gameBananaOptions:{approved:'12:34',fetcher}})
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
   try {
     const base='http://127.0.0.1:'+server.address().port+'/api/'
-    let cookie
     const post=(path,body)=>fetch(base+path,{
-      method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
     })
     const url='https://gamebanana.com/mods/12'
-    assert.equal((await post('gamebanana/profile',{url})).status,401)
-    const registration=await post('register',{name:'test-user',password:'independent-test-password'})
-    assert.equal(registration.status,200)
-    cookie=registration.headers.get('set-cookie').split(';')[0]
     const profile=await (await post('gamebanana/profile',{url})).json()
     assert.deepEqual(profile.files.map(file=>[file.id,file.approved]),[['34',true],['35',false]])
     assert.equal((await post('gamebanana/import',{url,fileId:'35'})).status,403)
