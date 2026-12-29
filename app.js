@@ -232,6 +232,9 @@ async function play(mode){
  const token=version
  const all=mode==='preview'
  if(all){
+  const currentProject=project
+  const lines=currentProject.lines
+  const backing=currentProject.backing
   const controller=new AbortController()
   const ctx=new AudioContext()
   ctx.resume().catch(()=>{})
@@ -243,26 +246,28 @@ async function play(mode){
   setPreviewLabel('Stop dub')
   status('Preparing dub…')
   try{
-   mixHandle=await playMix(ctx,project.lines,project.backing,{
+   mixHandle=await playMix(ctx,lines,backing,{
     signal:controller.signal,
-    onProgress:(done,total)=>{if(token===version)status('Preparing dub ('+done+'/'+total+')…')},
-    onEnd:()=>{if(token===version)halt()}
+    onProgress:(done,total)=>{if(token===version&&project===currentProject)status('Preparing dub ('+done+'/'+total+')…')},
+    onEnd:()=>{if(token===version&&project===currentProject)halt()}
    })
-   if(token!==version){mixHandle.stop();return}
-   status('Playing dub…')
+   if(token!==version||project!==currentProject){mixHandle.stop();return}
+   display(0)
+   if(lines[0].start>0)$('caption').textContent=''
+   status('Playing dub from line 1…')
    if(videoOk){movie.currentTime=0;movie.play().catch(error)}
    function tick(){
-    if(token!==version)return
+    if(token!==version||project!==currentProject)return
     const t=mixHandle.currentTime()
-    const i=project.lines.findLastIndex(l=>l.start<=t)
+    const i=lines.findLastIndex(l=>l.start<=t)
     if(i>=0&&i!==index)display(i)
-    $('caption').textContent=i>=0&&t<line().start+line().duration?line().text:''
-    progress(Math.max(0,t-line().start))
+    $('caption').textContent=i>=0&&t<lines[i].start+lines[i].duration?lines[i].text:''
+    progress(i>=0?Math.max(0,t-lines[i].start):0)
     frame=requestAnimationFrame(tick)
    }
    tick()
   }catch(e){
-   if(token===version){halt();error(e)}
+   if(token===version&&project===currentProject){halt();error(e)}
   }
   return
  }

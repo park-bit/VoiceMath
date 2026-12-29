@@ -81,15 +81,25 @@ export async function peaks(blob) {
   return max ? values.map(value => value / max) : values;
 }
 
-async function decodeBatch(ctx, items, onProgress) {
+async function decodeBatch(ctx, items, onProgress, signal) {
   const results = new Array(items.length);
   let cursor = 0;
   let done = 0;
   async function worker() {
     while (cursor < items.length) {
+      signal?.throwIfAborted();
       const i = cursor++;
       const clip = items[i];
-      results[i] = clip ? await ctx.decodeAudioData(await clip.arrayBuffer()) : null;
+      if (clip) {
+        try {
+          results[i] = await ctx.decodeAudioData(await clip.arrayBuffer());
+        } catch (err) {
+          console.warn('Skipping undecodable clip at index ' + i + ':', err.message);
+          results[i] = null;
+        }
+      } else {
+        results[i] = null;
+      }
       done++;
       onProgress?.(done, items.length);
     }
@@ -131,7 +141,7 @@ export async function playMix(ctx, lines, backing, { onProgress, onEnd, signal }
   const bed = backing ? await ctx.decodeAudioData(await backing.arrayBuffer()) : null;
   signal?.throwIfAborted();
   const clips = lines.map(({ take, original, volume = 1 }) => volume ? (take || original) : null);
-  const buffers = await decodeBatch(ctx, clips, onProgress);
+  const buffers = await decodeBatch(ctx, clips, onProgress, signal);
   signal?.throwIfAborted();
   const duration = lines.reduce((end, line) =>
     Math.max(end, line.start + line.duration), bed?.duration || 0);
