@@ -61,21 +61,29 @@ async function loadFromManifest(manifest, onProgress, signal) {
   const files = Object.create(null)
   const list = manifest.files
   const totalBytes = list.reduce((sum, file) => sum + (file.size || 0), 0)
+  const fromR2 = list.some(file => typeof file.url === 'string' && file.url.startsWith('https://'))
+  const sourceLabel = fromR2 ? 'Cloudflare R2 → Browser' : manifest.source === 'r2' ? 'Cloudflare R2 (via server) → Browser' : 'Server cache → Browser'
   const startedAt = Date.now()
   let done = 0
   let loadedBytes = 0
   let cursor = 0
-  onProgress?.({ loadedBytes: 0, totalBytes, done: 0, totalFiles: list.length, startedAt })
+  onProgress?.({ loadedBytes: 0, totalBytes, done: 0, totalFiles: list.length, startedAt, sourceLabel })
   async function worker() {
     while (cursor < list.length) {
       const file = list[cursor++]
-      const response = await api('file/' + manifest.key + '/' + file.index, {}, signal)
+      let response
+      if (typeof file.url === 'string' && file.url.startsWith('https://')) {
+        response = await fetch(file.url, { signal })
+        if (!response.ok) throw new Error('Could not load cached pack file from Cloudflare R2.')
+      } else {
+        response = await api('file/' + manifest.key + '/' + file.index, {}, signal)
+      }
       files[file.name] = await readStreamBytes(response, delta => {
         loadedBytes += delta
-        onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, currentFile: file.name })
+        onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, sourceLabel, currentFile: file.name })
       })
       done++
-      onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, currentFile: file.name })
+      onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, sourceLabel, currentFile: file.name })
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
@@ -248,7 +256,7 @@ export function gameBananaBrowser(onImport) {
     }
   }
 
-  function renderBrowserProgress({ loadedBytes, totalBytes, done, totalFiles, startedAt }) {
+  function renderBrowserProgress({ loadedBytes, totalBytes, done, totalFiles, startedAt, sourceLabel }) {
     setSteps('browser', ['download', 'extract'])
     const pct = totalBytes > 0 ? (loadedBytes / totalBytes) * 100 : (totalFiles > 0 ? (done / totalFiles) * 100 : 0)
     const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000)
@@ -259,7 +267,7 @@ export function gameBananaBrowser(onImport) {
     statPct.textContent = Math.round(pct) + '%'
     statBytes.textContent = formatSize(loadedBytes) + (totalBytes > 0 ? ' / ' + formatSize(totalBytes) : '')
     statSpeed.textContent = formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
-    statSource.textContent = 'Server cache → Browser'
+    statSource.textContent = sourceLabel || 'Server cache → Browser'
     statFiles.textContent = done + ' / ' + totalFiles
     status.textContent = 'Loading into studio: ' + statBytes.textContent + ' (' + Math.round(pct) + '%)'
   }

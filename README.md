@@ -28,6 +28,18 @@ Select **Browse GameBanana packs** (or **GameBanana** in the Packs drawer) to br
 
 By default the server accepts archives up to 512 MiB compressed and 512 MiB unpacked, keeping up to 768 MiB cached for 30 minutes (oldest entries are evicted first) so everyone in a multiplayer room shares the same server-side cache. Configure limits with `VOICEMATH_MAX_PACK_MB`, `VOICEMATH_MAX_EXPANDED_MB`, `VOICEMATH_CACHE_MB`, and `VOICEMATH_CACHE_DIR`. `.zip` works with no extra tools; `.rar` and `.7z` are enabled automatically when `bsdtar` (libarchive) or `7z` is installed (included in the `Dockerfile`). Optionally set `VOICEMATH_GAMEBANANA_FILES` to a comma-separated list of `modId:fileId` pairs to restrict server downloads to specific files.
 
+## Persistent pack cache with Cloudflare R2 (optional)
+
+Set these environment variables on Render (or any host) to permanently cache extracted GameBanana packs in Cloudflare R2 (10 GB free storage, zero egress):
+
+- `R2_ACCOUNT_ID`: Cloudflare account ID (or set `R2_ENDPOINT` directly for another S3-compatible endpoint).
+- `R2_BUCKET`: Bucket name (for example `voicemath-packs`).
+- `R2_ACCESS_KEY_ID`: R2 API token access key ID with Object Read & Write permissions on that bucket.
+- `R2_SECRET_ACCESS_KEY`: R2 API token secret access key.
+- `R2_PUBLIC_URL` (optional): Public bucket/custom domain URL (must start with `https://`). When set, browsers download cached packs directly from Cloudflare's edge CDN instead of through Render (configure CORS on the bucket to allow `GET` from your app origin). When unset, the server proxies R2 files with signed `GET` and HTTP `Range` requests.
+
+After a pack is downloaded once from GameBanana, it is uploaded to R2 in the background under `packs/<modId>-<fileId>/` (`manifest.json` last so partial uploads are ignored). Future loads skip GameBanana completely, even after Render sleeps or restarts. Without these variables, VoiceMath falls back to the 30-minute local temp disk cache.
+
 ## Hosting on Render
 
 The included `render.yaml` and `Dockerfile` configure a free Docker web service on Node 24 with `libarchive-tools` and `7zip` installed for `.zip`, `.rar`, and `.7z` extraction. Connect the Git repository through **New → Blueprint**. Render sets the service port and provides an HTTPS URL. [Render Blueprint reference](https://render.com/docs/blueprint-spec)

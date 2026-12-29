@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { detectArchiveTool, extractArchive } from './archive.js'
+import { createR2Cache } from './r2.js'
 
 const MB = 1024 * 1024
 const metaLimit = 2 * MB
@@ -225,18 +226,21 @@ export function gameBananaImporter({
   cacheDir = process.env.VOICEMATH_CACHE_DIR || join(tmpdir(),'voicemath-gamebanana'),
   maxArchiveBytes = parsePositiveMb(process.env.VOICEMATH_MAX_PACK_MB, 512 * MB),
   maxExpandedBytes = parsePositiveMb(process.env.VOICEMATH_MAX_EXPANDED_MB, 512 * MB),
-  cacheBytesLimit = parsePositiveMb(process.env.VOICEMATH_CACHE_MB, 768 * MB)
+  cacheBytesLimit = parsePositiveMb(process.env.VOICEMATH_CACHE_MB, 768 * MB),
+  r2 = createR2Cache()
 } = {}) {
   const allowed = new Set(approved.split(',').map(entry=>entry.trim()).filter(entry=>/^[1-9]\d{0,9}:[1-9]\d{0,9}$/.test(entry)))
   const restricted = allowed.size > 0
   const packs = new Map()
   const listCache = new Map()
   const loading = new Map()
+  const uploading = new Set()
   const jobs = new Map()
   const jobTtl = 60 * 1000
   let metadataActive = 0
   let cacheBytes = 0
   const maxArchiveMb = Math.floor(maxArchiveBytes / MB)
+  if (r2.enabled) r2.refreshIndex().catch(() => {})
 
   const canImport = (modId, fileId, inCategory) => restricted ? allowed.has(modId+':'+fileId) : inCategory
 
@@ -271,6 +275,7 @@ export function gameBananaImporter({
 
   function isCached(modId) {
     sweep()
+    if (r2.hasMod(modId)) return true
     for (const entry of packs.values()) {
       if (entry.modId === modId) return true
     }
@@ -360,7 +365,7 @@ export function gameBananaImporter({
           size: Number.isFinite(size)&&size>0?size:null,
           approved: canImport(modId, id, inCategory),
           tooLarge: size>maxArchiveBytes,
-          cached: packs.has(modId+'-'+id)
+          cached: packs.has(modId+'-'+id) || r2.hasPack(modId+'-'+id)
         }]
       })
       return {
@@ -471,6 +476,16 @@ export function gameBananaImporter({
       existing.expires = existing.accessed + cacheAge
       const manifest = manifestFor(existing)
       return asyncMode ? { key, cached: true, stage: 'ready', manifest } : manifest
+    }
+    if (r2.enabled) {
+      try {
+        const remote = await r2.getManifest(key)
+        if (remote) {
+          return asyncMode ? { key, cached: true, stage: 'ready', source: 'r2', manifest: remote } : remote
+        }
+      } catch (error) {
+        console.error('R2 lookup failed for ' + key + ':', error.message)
+      }
     }
     if (loading.has(key)) {
       if (asyncMode) return { key, cached: false, stage: jobs.get(key)?.stage || 'connecting', progress: jobSnapshot(jobs.get(key)) }
@@ -588,6 +603,12 @@ export function gameBananaImporter({
         }
         packs.set(key, entry)
         cacheBytes += totalSize
+        if (r2.enabled && !uploading.has(key) && !r2.hasPack(key)) {
+          uploading.add(key)
+          r2.uploadPack(entry)
+            .catch(error => console.error('R2 upload failed for ' + key + ':', error.message))
+            .finally(() => uploading.delete(key))
+        }
         state.stage = 'ready'
         state.extractedFiles = files.length
         state.totalFiles = files.length
@@ -622,7 +643,13 @@ export function gameBananaImporter({
     }
     const entry = packs.get(key)
     const file = entry?.files[Number(indexText)]
-    if (!entry || !file) fail(404,'This pack is no longer cached on the server. Load it again.')
+    if (!entry || !file) {
+      if (r2.enabled) {
+        const remote = await r2.openObject(key, indexText, rangeHeader)
+        if (remote) return remote
+      }
+      fail(404,'This pack is no longer cached on the server. Load it again.')
+    }
     entry.accessed = Date.now()
     entry.expires = entry.accessed + cacheAge
     const info = await stat(file.path).catch(() => null)

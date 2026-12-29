@@ -206,6 +206,124 @@ test('parallel Range downloader reassembles files over 8 MiB accurately',async()
   }
 })
 
+test('R2 cache uploads packs atomically, indexes manifests, and serves cached packs without hitting GameBanana',async()=>{
+  const { createR2Cache } = await import('../r2.js')
+  const { writeFile } = await import('node:fs/promises')
+  const dir=await mkdtemp(join(tmpdir(),'vm-r2-test-'))
+  const objects=new Map()
+  const authHeaders=[]
+  const r2Fetcher=async(url,options={})=>{
+    const parsed=new URL(url)
+    const auth=options.headers?.Authorization||''
+    authHeaders.push(auth)
+    assert.ok(auth.startsWith('AWS4-HMAC-SHA256 Credential=test-key/'))
+    if(parsed.searchParams.get('list-type')==='2'){
+      const keys=[...objects.keys()].map(k=>`<Contents><Key>${k}</Key></Contents>`).join('')
+      return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys}</ListBucketResult>`,{
+        headers:{'Content-Type':'application/xml'}
+      })
+    }
+    const key=parsed.pathname.replace(/^\/voicemath-test\//,'')
+    if(options.method==='PUT'){
+      const chunks=[]
+      if(options.body?.getReader){
+        const reader=options.body.getReader()
+        while(true){const {done,value}=await reader.read();if(done)break;chunks.push(value)}
+      } else if(options.body){
+        chunks.push(new Uint8Array(options.body))
+      }
+      const total=chunks.reduce((s,c)=>s+c.byteLength,0)
+      const buf=Buffer.concat(chunks.map(c=>Buffer.from(c)),total)
+      objects.set(key,{buf,type:options.headers?.['Content-Type']||'application/octet-stream'})
+      return new Response('',{status:200})
+    }
+    const obj=objects.get(key)
+    if(!obj) return new Response('Not found',{status:404})
+    const range=options.headers?.Range
+    if(range){
+      const [,s,e]=/bytes=(\d+)-(\d+)/.exec(range)
+      const start=Number(s),end=Math.min(Number(e),obj.buf.length-1)
+      return new Response(obj.buf.subarray(start,end+1),{
+        status:206,
+        headers:{
+          'Content-Type':obj.type,
+          'Content-Length':String(end-start+1),
+          'Content-Range':`bytes ${start}-${end}/${obj.buf.length}`
+        }
+      })
+    }
+    return new Response(obj.buf,{
+      headers:{'Content-Type':obj.type,'Content-Length':String(obj.buf.length)}
+    })
+  }
+  try {
+    const r2=createR2Cache({
+      accountId:'acct123',bucket:'voicemath-test',
+      accessKeyId:'test-key',secretAccessKey:'test-secret',
+      publicUrl:'https://cdn.example.com',fetcher:r2Fetcher
+    })
+    assert.equal(r2.enabled,true)
+    const samplePath=join(dir,'0')
+    await writeFile(samplePath,'hello r2 audio')
+    await r2.uploadPack({
+      key:'12-34',modId:'12',fileId:'34',name:'Cached Mod',size:14,
+      files:[{name:'01.wav',size:14,type:'audio/wav',path:samplePath}]
+    })
+    assert.ok(objects.has('packs/12-34/0'))
+    assert.ok(objects.has('packs/12-34/manifest.json'))
+
+    const freshR2=createR2Cache({
+      accountId:'acct123',bucket:'voicemath-test',
+      accessKeyId:'test-key',secretAccessKey:'test-secret',
+      publicUrl:'https://cdn.example.com',fetcher:r2Fetcher
+    })
+    await freshR2.refreshIndex()
+    assert.equal(freshR2.hasPack('12-34'),true)
+    assert.equal(freshR2.hasMod('12'),true)
+
+    const manifest=await freshR2.getManifest('12-34')
+    assert.equal(manifest.files[0].url,'https://cdn.example.com/packs/12-34/0')
+
+    const partial=await freshR2.openObject('12-34','0','bytes=0-4')
+    assert.equal(partial.size,5)
+    assert.equal(partial.totalSize,14)
+    const chunks=[]
+    for await (const chunk of partial.stream) chunks.push(chunk)
+    assert.equal(Buffer.concat(chunks).toString('utf8'),'hello')
+
+    // Verify a server backed by freshR2 serves loadPack without downloading from GameBanana
+    let gameBananaDownloads=0
+    const gbFetcher=async url=>{
+      if(new URL(url).pathname==='/apiv11/Mod/12/ProfilePage'){
+        return Response.json({
+          _sName:'Cached Mod',_aGame:{_idRow:20674},_aCategory:{_idRow:44064},
+          _aFiles:[{_idRow:34,_sFile:'cached.zip',_nFilesize:100}]
+        })
+      }
+      gameBananaDownloads++
+      assert.fail('Should not download from GameBanana when cached in R2: '+url)
+    }
+    const server=studioServer({gameBananaOptions:{fetcher:gbFetcher,cacheDir:join(dir,'empty'),r2:freshR2}})
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+    try {
+      const base='http://127.0.0.1:'+server.address().port+'/api/'
+      const loaded=await (await fetch(base+'gamebanana/load',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({modId:'12',async:true})
+      })).json()
+      assert.equal(loaded.cached,true)
+      assert.equal(loaded.source,'r2')
+      assert.equal(loaded.manifest.files[0].url,'https://cdn.example.com/packs/12-34/0')
+      assert.equal(gameBananaDownloads,0)
+    } finally {
+      await new Promise(resolve=>server.close(resolve))
+    }
+    assert.ok(authHeaders.length>=4)
+  } finally {
+    await rm(dir,{recursive:true,force:true})
+  }
+})
+
 test('streaming ZIP extractor supports deflate and store entries and ignores unsafe paths',async()=>{
   const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
   const { writeFile } = await import('node:fs/promises')
