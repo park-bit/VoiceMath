@@ -25,13 +25,16 @@ export async function videoMix(project, mix, fallback, report, signal) {
     source.connect(output)
     stream.addTrack(output.stream.getAudioTracks()[0])
     const images = new Map()
-    let useVideo = Boolean(project.video && video.canPlayType(project.video.type))
+    let useVideo = Boolean(project.video && (project.video.type === 'video/ogg'
+      ? video.canPlayType('video/ogg; codecs="theora"')
+      : video.canPlayType(project.video.type)))
     if (useVideo) {
       try {
         video.src = url(project.video)
         await video.play()
         video.pause()
         video.currentTime = 0
+        if (!video.videoWidth) throw new Error('No decodable video track.')
       } catch {
         useVideo = false
         video.removeAttribute('src')

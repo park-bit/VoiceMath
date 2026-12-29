@@ -57,13 +57,19 @@ async function readStreamBytes(response, onChunk) {
   return merged
 }
 
+function canPlayVideo(el, type) {
+  if (!type) return false
+  if (type === 'video/ogg') return Boolean(el.canPlayType('video/ogg; codecs="theora"'))
+  return Boolean(el.canPlayType(type))
+}
+
 async function loadFromManifest(manifest, onProgress, signal) {
   const probe = document.createElement('video')
   const hasImages = manifest.files.some(file => file.type?.startsWith('image/'))
   const list = manifest.files.filter(file => {
     const base = file.name.split('/').pop().toLowerCase()
     if (/^_made by /i.test(base) || /^_icon\./i.test(base)) return false
-    if (file.type?.startsWith('video/') && hasImages && !probe.canPlayType(file.type)) return false
+    if (file.type?.startsWith('video/') && hasImages && !canPlayVideo(probe, file.type)) return false
     return true
   })
   const files = Object.create(null)

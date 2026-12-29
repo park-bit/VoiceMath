@@ -84,12 +84,19 @@ function showVisual(l){
   $('scene').hidden=false
  }
 }
-movie.onerror=()=>{
+function canPlayVideo(el,type){
+ if(!type)return false
+ if(type==='video/ogg')return Boolean(el.canPlayType('video/ogg; codecs="theora"'))
+ return Boolean(el.canPlayType(type))
+}
+function fallbackToImages(){
  if(!videoOk)return
  videoOk=false
  source(movie,null)
  if(project)showVisual(line())
 }
+movie.onerror=fallbackToImages
+movie.onloadedmetadata=()=>{if(movie.videoWidth===0)fallbackToImages()}
 function load(data){
  halt()
  project=data
@@ -99,7 +106,7 @@ function load(data){
  $('empty-screen').hidden=true
  for(const id of ['order','counter','full'])$(id).hidden=false
  $('tag').hidden=data.id!=='demo'
- videoOk=Boolean(data.video&&movie.canPlayType(data.video.type))
+ videoOk=Boolean(data.video&&canPlayVideo(movie,data.video.type))
  source(movie,videoOk?data.video:null)
  const speakers=[...new Set(data.lines.map(item=>item.speaker||'Voice'))]
  $('cast-filter').replaceChildren(new Option('All characters',''),...speakers.map(name=>new Option(name,name)))
