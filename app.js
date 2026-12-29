@@ -1,4 +1,4 @@
-import {record, stop, peaks, render} from './audio.js'
+import {record, stop, peaks, render, playMix} from './audio.js'
 import {pack, unpack} from './packs.js'
 import {openMaker} from './maker.js'
 import {videoMix} from './video.js'
@@ -207,15 +207,18 @@ function select(i){
  display(i)
  if(videoOk)movie.currentTime=line().start
 }
+function setPreviewLabel(label){
+ $('preview').lastChild.textContent=label
+}
 function halt(){
  version++
  cancelAnimationFrame(frame)
  movie.pause()
  if(playing){
-  playing.audio.pause()
-  URL.revokeObjectURL(playing.audio.src)
+  playing.stop()
   playing=null
  }
+ setPreviewLabel('Watch dub')
  if(project){
   progress(0)
   $('caption').textContent=line().text
@@ -228,23 +231,52 @@ async function play(mode){
  if(toggle)return
  const token=version
  const all=mode==='preview'
- const blob=all?await render(project.lines,project.backing):mode==='take'?line().take:line().original
- if(token!==version)return
+ if(all){
+  const controller=new AbortController()
+  const ctx=new AudioContext()
+  ctx.resume().catch(()=>{})
+  playing={
+   mode,
+   stop:()=>{controller.abort();mixHandle?mixHandle.stop():ctx.close().catch(()=>{})}
+  }
+  let mixHandle
+  setPreviewLabel('Stop dub')
+  status('Preparing dub…')
+  try{
+   mixHandle=await playMix(ctx,project.lines,project.backing,{
+    signal:controller.signal,
+    onProgress:(done,total)=>{if(token===version)status('Preparing dub ('+done+'/'+total+')…')},
+    onEnd:()=>{if(token===version)halt()}
+   })
+   if(token!==version){mixHandle.stop();return}
+   status('Playing dub…')
+   if(videoOk){movie.currentTime=0;movie.play().catch(error)}
+   function tick(){
+    if(token!==version)return
+    const t=mixHandle.currentTime()
+    const i=project.lines.findLastIndex(l=>l.start<=t)
+    if(i>=0&&i!==index)display(i)
+    $('caption').textContent=i>=0&&t<line().start+line().duration?line().text:''
+    progress(Math.max(0,t-line().start))
+    frame=requestAnimationFrame(tick)
+   }
+   tick()
+  }catch(e){
+   if(token===version){halt();error(e)}
+  }
+  return
+ }
+ const blob=mode==='take'?line().take:line().original
+ if(!blob)return
  const audio=new Audio(URL.createObjectURL(blob))
- playing={audio,mode}
+ playing={mode,stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}}
  audio.onended=()=>{if(token===version)halt()}
  audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
- if(videoOk){movie.currentTime=all?0:line().start;movie.play().catch(error)}
+ if(videoOk){movie.currentTime=line().start;movie.play().catch(error)}
  await audio.play()
  function tick(){
   if(token!==version)return
-  const t=audio.currentTime
-  if(all){
-   const i=project.lines.findLastIndex(l=>l.start<=t)
-   if(i>=0&&i!==index)display(i)
-   $('caption').textContent=i>=0&&t<line().start+line().duration?line().text:''
-  }
-  progress(all?Math.max(0,t-line().start):t)
+  progress(audio.currentTime)
   frame=requestAnimationFrame(tick)
  }
  tick()

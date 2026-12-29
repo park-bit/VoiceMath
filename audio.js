@@ -81,13 +81,32 @@ export async function peaks(blob) {
   return max ? values.map(value => value / max) : values;
 }
 
+async function decodeBatch(ctx, items, onProgress) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  let done = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const i = cursor++;
+      const clip = items[i];
+      results[i] = clip ? await ctx.decodeAudioData(await clip.arrayBuffer()) : null;
+      done++;
+      onProgress?.(done, items.length);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, items.length) }, worker));
+  return results;
+}
+
 export async function render(lines, backing) {
-  const bed = backing && await new OfflineAudioContext(2, 1, RATE)
-    .decodeAudioData(await backing.arrayBuffer());
+  const temp = new OfflineAudioContext(2, 1, RATE);
+  const bed = backing && await temp.decodeAudioData(await backing.arrayBuffer());
   const seconds = lines.reduce((end, line) =>
     Math.max(end, line.start + line.duration), bed?.duration || 0);
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Empty timeline.');
   const mix = new OfflineAudioContext(2, Math.ceil(seconds * RATE), RATE);
+  const clips = lines.map(({ take, original, volume = 1 }) => volume ? (take || original) : null);
+  const buffers = await decodeBatch(mix, clips);
   function add(buffer, start, length, volume, skip = 0) {
     if (length <= 0 || skip >= buffer.duration) return;
     const source = mix.createBufferSource();
@@ -98,15 +117,58 @@ export async function render(lines, backing) {
     source.start(start, skip, length);
   }
   if (bed) add(bed, 0, bed.duration, 1);
-  for (const { start, duration, take, original, volume = 1, offset = 0 } of lines) {
-    const clip = take || original;
-    if (!clip || !volume) continue;
-    const audio = await mix.decodeAudioData(await clip.arrayBuffer());
+  lines.forEach(({ start, duration, volume = 1, offset = 0 }, i) => {
+    const audio = buffers[i];
+    if (!audio) return;
     // Keep shifted takes inside the cue, so they cannot bleed into adjacent lines.
     const delay = Math.max(0, offset);
     add(audio, start + delay, duration - delay, volume, Math.max(0, -offset));
-  }
+  });
   return stereoWav(await mix.startRendering());
+}
+
+export async function playMix(ctx, lines, backing, { onProgress, onEnd, signal } = {}) {
+  const bed = backing ? await ctx.decodeAudioData(await backing.arrayBuffer()) : null;
+  signal?.throwIfAborted();
+  const clips = lines.map(({ take, original, volume = 1 }) => volume ? (take || original) : null);
+  const buffers = await decodeBatch(ctx, clips, onProgress);
+  signal?.throwIfAborted();
+  const duration = lines.reduce((end, line) =>
+    Math.max(end, line.start + line.duration), bed?.duration || 0);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('Empty timeline.');
+  await ctx.resume();
+  signal?.throwIfAborted();
+  const startAt = ctx.currentTime + 0.05;
+  const sources = [];
+  function schedule(buffer, offsetStart, length, volume, skip = 0) {
+    if (length <= 0 || skip >= buffer.duration) return;
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.value = volume;
+    source.connect(gain).connect(ctx.destination);
+    source.start(startAt + offsetStart, skip, length);
+    sources.push(source);
+  }
+  if (bed) schedule(bed, 0, bed.duration, 1);
+  lines.forEach(({ start, duration: len, volume = 1, offset = 0 }, i) => {
+    const audio = buffers[i];
+    if (!audio) return;
+    const delay = Math.max(0, offset);
+    schedule(audio, start + delay, len - delay, volume, Math.max(0, -offset));
+  });
+  const timer = setTimeout(() => onEnd?.(), Math.ceil((duration + 0.15) * 1000));
+  return {
+    currentTime: () => Math.max(0, ctx.currentTime - startAt),
+    duration,
+    stop() {
+      clearTimeout(timer);
+      for (const source of sources) {
+        try { source.stop(); } catch {}
+      }
+      ctx.close().catch(() => {});
+    }
+  };
 }
 
 function stereoWav(audio) {
