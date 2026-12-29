@@ -18,7 +18,7 @@ Run `node build.js` after edits to regenerate VoiceMath.html. Run `npm test` for
 
 ## Sample assets and dependencies
 
-VoiceMath includes original sample artwork, synthetic speech generated with Microsoft Zira, and vendored fflate. See vendor/fflate/LICENSE for the fflate license.
+VoiceMath includes original sample artwork, synthetic speech generated with Microsoft Zira, vendored fflate, and vendored ogv.js (Ogg Theora WASM video decoder). See `vendor/fflate/LICENSE` and `vendor/ogv/COPYING*` for license notices.
 
 The two-browser room test verifies creating and joining a room, choosing roles, readiness, start, recording permissions, take sharing, and returning to a solo session after the host closes the room.
 

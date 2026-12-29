@@ -66,10 +66,21 @@ function canPlayVideo(el, type) {
 async function loadFromManifest(manifest, onProgress, signal) {
   const probe = document.createElement('video')
   const hasImages = manifest.files.some(file => file.type?.startsWith('image/'))
+  let skippedVideo = null
   const list = manifest.files.filter(file => {
     const base = file.name.split('/').pop().toLowerCase()
     if (/^_made by /i.test(base) || /^_icon\./i.test(base)) return false
-    if (file.type?.startsWith('video/') && hasImages && !canPlayVideo(probe, file.type)) return false
+    if (file.type?.startsWith('video/') && !canPlayVideo(probe, file.type)) {
+      if (!skippedVideo && file.type === 'video/ogg') {
+        skippedVideo = {
+          url: (typeof file.url === 'string' && file.url.startsWith('https://'))
+            ? file.url
+            : '/api/gamebanana/file/' + manifest.key + '/' + file.index,
+          type: file.type
+        }
+      }
+      if (hasImages) return false
+    }
     return true
   })
   const files = Object.create(null)
@@ -100,7 +111,12 @@ async function loadFromManifest(manifest, onProgress, signal) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker))
-  return unpackFiles(files, manifest.name)
+  const project = await unpackFiles(files, manifest.name)
+  if (skippedVideo && !project.video) {
+    project.videoUrl = skippedVideo.url
+    project.videoType = skippedVideo.type
+  }
+  return project
 }
 
 function wait(ms, signal) {

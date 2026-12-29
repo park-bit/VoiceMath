@@ -7,9 +7,14 @@ import { gameBananaImporter, profileId } from './gamebanana.js'
 
 const day = 86400000
 const mediaTypes = new Set(['audio/webm','audio/ogg','audio/mp4','audio/wav'])
-const mime = { html:'text/html', js:'text/javascript', css:'text/css', wav:'audio/wav', svg:'image/svg+xml' }
+const mime = { html:'text/html', js:'text/javascript', css:'text/css', wav:'audio/wav', svg:'image/svg+xml', wasm:'application/wasm' }
 const files = ['index.html','app.js','collab.js','audio.js','video.js','packs.js','gamebanana-client.js','maker.js','maker.css','style.css','signal.svg',
-  'vendor/fflate/esm/browser.js', ...Array.from({length:6}, (_,i)=>'line'+(i+1)+'.wav')]
+  'vendor/fflate/esm/browser.js',
+  'vendor/ogv/ogv.js','vendor/ogv/ogv-worker-video.js','vendor/ogv/ogv-worker-audio.js',
+  'vendor/ogv/ogv-demuxer-ogg-wasm.js','vendor/ogv/ogv-demuxer-ogg-wasm.wasm',
+  'vendor/ogv/ogv-decoder-video-theora-wasm.js','vendor/ogv/ogv-decoder-video-theora-wasm.wasm',
+  'vendor/ogv/ogv-decoder-audio-vorbis-wasm.js','vendor/ogv/ogv-decoder-audio-vorbis-wasm.wasm',
+  ...Array.from({length:6}, (_,i)=>'line'+(i+1)+'.wav')]
 const assets = new Map(files.map(file=>['/'+file, readFileSync(new URL(file,import.meta.url))]))
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}) }
 

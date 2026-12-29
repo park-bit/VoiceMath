@@ -70,6 +70,71 @@ async function demo(){
 }
 const movie=$('movie')
 let videoOk=false
+let ogvPlayer=null
+let ogvBlobUrl=null
+let ogvReady=false
+let ogvLoaderPromise=null
+function loadOgv(){
+ if(globalThis.ogvjs)return Promise.resolve(globalThis.ogvjs)
+ if(ogvLoaderPromise)return ogvLoaderPromise
+ ogvLoaderPromise=new Promise((resolve,reject)=>{
+  const script=document.createElement('script')
+  script.src='vendor/ogv/ogv.js'
+  script.onload=()=>{
+   globalThis.ogvjs.OGVLoader.base='/vendor/ogv'
+   resolve(globalThis.ogvjs)
+  }
+  script.onerror=()=>{ogvLoaderPromise=null;reject(new Error('Could not load OGV video decoder.'))}
+  document.head.append(script)
+ })
+ return ogvLoaderPromise
+}
+function activeVideo(){
+ return ogvPlayer && ogvReady ? ogvPlayer : (videoOk ? movie : null)
+}
+function destroyOgv(){
+ ogvReady=false
+ if(ogvPlayer){
+  try{ogvPlayer.pause();ogvPlayer.stop?.()}catch{}
+  ogvPlayer.remove()
+  ogvPlayer=null
+ }
+ if(ogvBlobUrl){
+  URL.revokeObjectURL(ogvBlobUrl)
+  ogvBlobUrl=null
+ }
+}
+async function mountOgv(data){
+ const targetProject=data
+ const src=data.video?URL.createObjectURL(data.video):data.videoUrl
+ if(!src)return
+ if(data.video)ogvBlobUrl=src
+ try{
+  const ogv=await loadOgv()
+  if(project!==targetProject){destroyOgv();return}
+  const player=new ogv.OGVPlayer({enableWebM:false})
+  player.muted=true
+  player.style.display='none'
+  player.addEventListener('loadeddata',()=>{
+   if(project!==targetProject||ogvPlayer!==player)return
+   ogvReady=true
+   player.style.display='block'
+   source($('scene'),null)
+   player.currentTime=line().start
+  })
+  player.addEventListener('error',()=>{
+   if(project!==targetProject||ogvPlayer!==player)return
+   destroyOgv()
+   if(project)showVisual(line())
+  })
+  $('screen').insertBefore(player,$('counter'))
+  ogvPlayer=player
+  player.src=src
+  player.load()
+ }catch{
+  destroyOgv()
+ }
+}
 function source(el,blob){
  if(el.src.startsWith('blob:'))URL.revokeObjectURL(el.src)
  el.removeAttribute('src')
@@ -78,8 +143,9 @@ function source(el,blob){
 }
 function showVisual(l){
  if(!l)return
- source($('scene'),videoOk?null:l.image||null)
- if(!$('scene').src&&!videoOk){
+ const hasLiveVideo=Boolean(activeVideo())
+ source($('scene'),hasLiveVideo?null:l.image||null)
+ if(!$('scene').src&&!hasLiveVideo){
   $('scene').src='signal.svg'
   $('scene').hidden=false
  }
@@ -99,6 +165,7 @@ movie.onerror=fallbackToImages
 movie.onloadedmetadata=()=>{if(movie.videoWidth===0)fallbackToImages()}
 function load(data){
  halt()
+ destroyOgv()
  project=data
  project.id??=crypto.randomUUID()
  $('pack-name').textContent=data.name
@@ -112,6 +179,8 @@ function load(data){
  $('cast-filter').replaceChildren(new Option('All characters',''),...speakers.map(name=>new Option(name,name)))
  populateCues()
  select(0)
+ const needsOgv=location.protocol!=='file:'&&!videoOk&&(data.video?.type==='video/ogg'||(data.videoUrl&&data.videoType==='video/ogg'))
+ if(needsOgv)mountOgv(data)
  save()
 }
 function cueOrder(){
@@ -206,7 +275,8 @@ function select(i){
  if(recording||i<0||i>=project.lines.length)return
  halt()
  display(i)
- if(videoOk)movie.currentTime=line().start
+ const v=activeVideo()
+ if(v)v.currentTime=line().start
 }
 function setPreviewLabel(label){
  $('preview').lastChild.textContent=label
@@ -214,6 +284,8 @@ function setPreviewLabel(label){
 function halt(){
  version++
  cancelAnimationFrame(frame)
+ const v=activeVideo()
+ if(v)v.pause()
  movie.pause()
  if(playing){
   playing.stop()
@@ -223,7 +295,8 @@ function halt(){
  if(project){
   progress(0)
   $('caption').textContent=line().text
-  if(videoOk)movie.currentTime=line().start
+  const current=activeVideo()
+  if(current)current.currentTime=line().start
  }
 }
 async function play(mode, fromStart = false){
@@ -259,7 +332,8 @@ async function play(mode, fromStart = false){
    display(startIndex)
    if(fromStart&&lines[0].start>0)$('caption').textContent=''
    status('Playing dub from line '+(startIndex+1)+'…')
-   if(videoOk){movie.currentTime=startOffset;movie.play().catch(error)}
+   const v=activeVideo()
+   if(v){v.currentTime=startOffset;Promise.resolve(v.play()).catch(()=>{})}
    function tick(){
     if(token!==version||project!==currentProject)return
     const t=mixHandle.currentTime()
@@ -281,7 +355,8 @@ async function play(mode, fromStart = false){
  playing={mode,stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}}
  audio.onended=()=>{if(token===version)halt()}
  audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
- if(videoOk){movie.currentTime=line().start;movie.play().catch(error)}
+ const v=activeVideo()
+ if(v){v.currentTime=line().start;Promise.resolve(v.play()).catch(()=>{})}
  await audio.play()
  function tick(){
   if(token!==version)return
@@ -307,7 +382,8 @@ async function capture(){
    if(!start){
     start=performance.now()
     status('Recording…')
-    if(videoOk)movie.play().catch(error)
+    const v=activeVideo()
+    if(v)Promise.resolve(v.play()).catch(()=>{})
     if($('hear-during').checked&&line().original){
      reference=new Audio(URL.createObjectURL(line().original))
      reference.play().catch(error)
