@@ -163,6 +163,7 @@ function update(){
   b.lastChild.textContent=project.lines[i].take?'✓':''
  })
  $('take').disabled=!line().take
+ $('preview-start').hidden=!project||index===0
  $('clip-status').textContent=pad(index+1)+'/'+project.lines.length
  const order=cueOrder()
  const position=order.findIndex(row=>row.i===index)
@@ -225,16 +226,18 @@ function halt(){
   if(videoOk)movie.currentTime=line().start
  }
 }
-async function play(mode){
- const toggle=playing?.mode===mode
+async function play(mode, fromStart = false){
+ const isPreview=mode==='preview'
+ const toggle=playing?.mode===mode&&!fromStart
  halt()
  if(toggle)return
  const token=version
- const all=mode==='preview'
- if(all){
+ if(isPreview){
   const currentProject=project
   const lines=currentProject.lines
   const backing=currentProject.backing
+  const startIndex=fromStart?0:index
+  const startOffset=fromStart?0:lines[startIndex].start
   const controller=new AbortController()
   const ctx=new AudioContext()
   ctx.resume().catch(()=>{})
@@ -247,15 +250,16 @@ async function play(mode){
   status('Preparing dub…')
   try{
    mixHandle=await playMix(ctx,lines,backing,{
+    startOffset,
     signal:controller.signal,
     onProgress:(done,total)=>{if(token===version&&project===currentProject)status('Preparing dub ('+done+'/'+total+')…')},
     onEnd:()=>{if(token===version&&project===currentProject)halt()}
    })
    if(token!==version||project!==currentProject){mixHandle.stop();return}
-   display(0)
-   if(lines[0].start>0)$('caption').textContent=''
-   status('Playing dub from line 1…')
-   if(videoOk){movie.currentTime=0;movie.play().catch(error)}
+   display(startIndex)
+   if(fromStart&&lines[0].start>0)$('caption').textContent=''
+   status('Playing dub from line '+(startIndex+1)+'…')
+   if(videoOk){movie.currentTime=startOffset;movie.play().catch(error)}
    function tick(){
     if(token!==version||project!==currentProject)return
     const t=mixHandle.currentTime()
@@ -350,6 +354,7 @@ $('cast-order').onclick=()=>setOrder(true)
 $('cast-filter').onchange=()=>setOrder(true)
 $('record').onclick=capture
 for(const mode of ['hear','take','preview'])$(mode).onclick=()=>play(mode).catch(error)
+$('preview-start').onclick=()=>play('preview',true).catch(error)
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('screen').requestFullscreen().catch(error)
 const serverMode=location.protocol!=='file:'
 function applyImportedPack(imported){

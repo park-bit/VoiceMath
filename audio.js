@@ -137,15 +137,19 @@ export async function render(lines, backing) {
   return stereoWav(await mix.startRendering());
 }
 
-export async function playMix(ctx, lines, backing, { onProgress, onEnd, signal } = {}) {
+export async function playMix(ctx, lines, backing, { startOffset = 0, onProgress, onEnd, signal } = {}) {
   const bed = backing ? await ctx.decodeAudioData(await backing.arrayBuffer()) : null;
   signal?.throwIfAborted();
-  const clips = lines.map(({ take, original, volume = 1 }) => volume ? (take || original) : null);
+  const offsetFrom = Math.max(0, startOffset);
+  const activeLines = lines.map((line, i) => ({ line, i }))
+    .filter(({ line }) => line.start + line.duration > offsetFrom);
+  const clips = activeLines.map(({ line }) => (line.volume ?? 1) ? (line.take || line.original) : null);
   const buffers = await decodeBatch(ctx, clips, onProgress, signal);
   signal?.throwIfAborted();
   const duration = lines.reduce((end, line) =>
     Math.max(end, line.start + line.duration), bed?.duration || 0);
-  if (!Number.isFinite(duration) || duration <= 0) throw new Error('Empty timeline.');
+  const remaining = duration - offsetFrom;
+  if (!Number.isFinite(remaining) || remaining <= 0) throw new Error('Empty timeline.');
   await ctx.resume();
   signal?.throwIfAborted();
   const startAt = ctx.currentTime + 0.05;
@@ -160,16 +164,24 @@ export async function playMix(ctx, lines, backing, { onProgress, onEnd, signal }
     source.start(startAt + offsetStart, skip, length);
     sources.push(source);
   }
-  if (bed) schedule(bed, 0, bed.duration, 1);
-  lines.forEach(({ start, duration: len, volume = 1, offset = 0 }, i) => {
-    const audio = buffers[i];
+  if (bed && offsetFrom < bed.duration) {
+    schedule(bed, 0, bed.duration - offsetFrom, 1, offsetFrom);
+  }
+  activeLines.forEach(({ line }, idx) => {
+    const audio = buffers[idx];
     if (!audio) return;
+    const { start, duration: len, volume = 1, offset = 0 } = line;
     const delay = Math.max(0, offset);
-    schedule(audio, start + delay, len - delay, volume, Math.max(0, -offset));
+    const clipStart = start + delay;
+    const clipEnd = start + len;
+    const trimFront = Math.max(0, offsetFrom - clipStart);
+    const when = Math.max(0, clipStart - offsetFrom);
+    const playLen = clipEnd - Math.max(clipStart, offsetFrom);
+    schedule(audio, when, playLen, volume, Math.max(0, -offset) + trimFront);
   });
-  const timer = setTimeout(() => onEnd?.(), Math.ceil((duration + 0.15) * 1000));
+  const timer = setTimeout(() => onEnd?.(), Math.ceil((remaining + 0.15) * 1000));
   return {
-    currentTime: () => Math.max(0, ctx.currentTime - startAt),
+    currentTime: () => offsetFrom + Math.max(0, ctx.currentTime - startAt),
     duration,
     stop() {
       clearTimeout(timer);
