@@ -54,6 +54,7 @@ export function gameBananaBrowser(onImport) {
   if (!dialog) return { open: () => {} }
   const form = document.getElementById('gb-search')
   const status = document.getElementById('gb-status')
+  const cancelButton = document.getElementById('gb-cancel')
   const grid = document.getElementById('gb-grid')
   const filesBox = document.getElementById('gb-files')
   const prevButton = document.getElementById('gb-prev')
@@ -61,15 +62,31 @@ export function gameBananaBrowser(onImport) {
   const pageLabel = document.getElementById('gb-page-label')
   let page = 1
   let totalPages = 1
-  let active = false
+  let selectedCard
   let controller
 
   document.getElementById('gb-close').onclick = () => dialog.close()
+  cancelButton.onclick = () => {
+    controller?.abort()
+    controller = null
+    setBusy(false)
+    status.textContent = 'Cancelled.'
+  }
   dialog.addEventListener('close', () => {
     controller?.abort()
     controller = null
-    active = false
+    setBusy(false)
   })
+
+  function setBusy(busy, card) {
+    grid.classList.toggle('gb-busy', busy)
+    cancelButton.hidden = !busy
+    if (selectedCard && card !== selectedCard) selectedCard.classList.remove('gb-selected')
+    if (card) {
+      selectedCard = card
+      selectedCard.classList.add('gb-selected')
+    }
+  }
 
   function resetAbort() {
     controller?.abort()
@@ -77,11 +94,9 @@ export function gameBananaBrowser(onImport) {
     return controller.signal
   }
 
-  async function openPack(modId, fileId) {
-    if (active) return
-    active = true
+  async function openPack(modId, fileId, card) {
     const signal = resetAbort()
-    grid.classList.add('gb-busy')
+    setBusy(true, card)
     try {
       filesBox.hidden = true
       status.textContent = 'Downloading pack on the server…'
@@ -94,27 +109,28 @@ export function gameBananaBrowser(onImport) {
     } catch (error) {
       if (!signal.aborted) status.textContent = error.message
     } finally {
-      active = false
-      grid.classList.remove('gb-busy')
+      if (controller?.signal === signal) {
+        controller = null
+        setBusy(false)
+      }
     }
   }
 
-  async function chooseFile(mod) {
-    if (active) return
-    active = true
+  async function chooseFile(mod, card) {
     const signal = resetAbort()
+    setBusy(true, card)
     filesBox.hidden = true
     try {
       status.textContent = 'Checking files for ' + mod.name + '…'
       const listing = await post('profile', { modId: mod.id }, signal)
+      if (signal.aborted) return
       const eligible = listing.files.filter(file => file.approved && !file.tooLarge)
       if (eligible.length === 1) {
-        active = false
-        await openPack(mod.id, eligible[0].id)
+        await openPack(mod.id, eligible[0].id, card)
         return
       }
       if (!listing.files.length) {
-        status.textContent = 'This mod does not include a supported archive file.'
+        status.textContent = mod.name + ' has no supported archive (.zip' + (listing.formats?.includes('rar') ? '/.rar/.7z' : '') + ').'
         return
       }
       filesBox.replaceChildren()
@@ -122,24 +138,27 @@ export function gameBananaBrowser(onImport) {
       const heading = document.createElement('p')
       heading.textContent = eligible.length
         ? 'Choose an archive from ' + listing.name + ':'
-        : 'No compatible archive is available for ' + listing.name + ':'
+        : 'Cannot load ' + listing.name + ' on the server:'
       filesBox.append(heading)
       for (const file of listing.files) {
         const button = document.createElement('button')
         button.type = 'button'
         button.className = 'box'
-        const note = file.tooLarge ? ' (over ' + maxMb + ' MB)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
+        const note = file.tooLarge ? ' (over ' + maxMb + ' MB limit)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
         button.textContent = file.name + (file.size ? ' · ' + formatSize(file.size) : '') + note
         button.disabled = !file.approved || file.tooLarge
-        button.onclick = () => openPack(mod.id, file.id)
+        button.onclick = () => openPack(mod.id, file.id, card)
         filesBox.append(button)
       }
       filesBox.hidden = false
-      status.textContent = ''
+      status.textContent = eligible.length ? 'Select a file above.' : listing.name + ' exceeds the ' + maxMb + ' MB server limit.'
     } catch (error) {
       if (!signal.aborted) status.textContent = error.message
     } finally {
-      active = false
+      if (controller?.signal === signal) {
+        controller = null
+        setBusy(false)
+      }
     }
   }
 
@@ -187,7 +206,7 @@ export function gameBananaBrowser(onImport) {
           info.append(badge)
         }
         card.append(info)
-        card.onclick = () => chooseFile(mod)
+        card.onclick = () => chooseFile(mod, card)
         grid.append(card)
       }
       pageLabel.textContent = 'Page ' + page + ' of ' + totalPages
