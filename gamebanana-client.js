@@ -58,8 +58,15 @@ async function readStreamBytes(response, onChunk) {
 }
 
 async function loadFromManifest(manifest, onProgress, signal) {
+  const probe = document.createElement('video')
+  const hasImages = manifest.files.some(file => file.type?.startsWith('image/'))
+  const list = manifest.files.filter(file => {
+    const base = file.name.split('/').pop().toLowerCase()
+    if (/^_made by /i.test(base) || /^_icon\./i.test(base)) return false
+    if (file.type?.startsWith('video/') && hasImages && !probe.canPlayType(file.type)) return false
+    return true
+  })
   const files = Object.create(null)
-  const list = manifest.files
   const totalBytes = list.reduce((sum, file) => sum + (file.size || 0), 0)
   const fromR2 = list.some(file => typeof file.url === 'string' && file.url.startsWith('https://'))
   const sourceLabel = fromR2 ? 'Cloud cache → Browser' : manifest.source === 'r2' ? 'Cloud cache (via server) → Browser' : 'Server cache → Browser'
@@ -86,7 +93,7 @@ async function loadFromManifest(manifest, onProgress, signal) {
       onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, sourceLabel, currentFile: file.name })
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
+  await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker))
   return unpackFiles(files, manifest.name)
 }
 
