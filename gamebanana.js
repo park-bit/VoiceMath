@@ -87,13 +87,16 @@ async function bytes(response, limit) {
   return Buffer.concat(chunks,length)
 }
 
-async function saveStreamToFile(response, targetPath, limit) {
+async function saveStreamToFile(response, targetPath, limit, onProgress) {
   if (!response.ok || !response.body) fail(response.status === 404 ? 404 : 502,'GameBanana could not return that file.')
-  if (Number(response.headers.get('content-length')) > limit) {
+  const headerLength = Number(response.headers.get('content-length'))
+  if (headerLength > limit) {
     await response.body.cancel()
     fail(413,'This pack exceeds the server download limit.')
   }
+  const totalBytes = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : 0
   let length = 0
+  onProgress?.(0, totalBytes)
   const limiter = new Transform({
     transform(chunk, _encoding, callback) {
       length += chunk.byteLength
@@ -101,6 +104,7 @@ async function saveStreamToFile(response, targetPath, limit) {
         callback(Object.assign(new Error('This pack exceeds the server download limit.'), { status: 413 }))
         return
       }
+      onProgress?.(length, totalBytes)
       callback(null, chunk)
     }
   })
@@ -144,6 +148,8 @@ export function gameBananaImporter({
   const packs = new Map()
   const listCache = new Map()
   const loading = new Map()
+  const jobs = new Map()
+  const jobTtl = 60 * 1000
   let metadataActive = 0
   let cacheBytes = 0
   const maxArchiveMb = Math.floor(maxArchiveBytes / MB)
@@ -165,6 +171,9 @@ export function gameBananaImporter({
     }
     for (const [key, entry] of listCache) {
       if (entry.expires <= now) listCache.delete(key)
+    }
+    for (const [key, job] of jobs) {
+      if ((job.stage === 'ready' || job.stage === 'error') && now - job.updatedAt > jobTtl) jobs.delete(key)
     }
   }
 
@@ -299,7 +308,48 @@ export function gameBananaImporter({
     }
   }
 
-  async function loadPack(modId, fileId) {
+  function jobSnapshot(job) {
+    const manifest = job.stage === 'ready' && packs.has(job.key) ? manifestFor(packs.get(job.key)) : null
+    return {
+      key: job.key,
+      modId: job.modId,
+      fileId: job.fileId,
+      name: job.name,
+      archiveName: job.archiveName,
+      stage: job.stage,
+      source: job.source,
+      downloadedBytes: job.downloadedBytes,
+      totalBytes: job.totalBytes,
+      extractedFiles: job.extractedFiles,
+      totalFiles: job.totalFiles,
+      extractedBytes: job.extractedBytes,
+      startedAt: job.startedAt,
+      updatedAt: job.updatedAt,
+      error: job.error,
+      manifest
+    }
+  }
+
+  function getProgress(key) {
+    sweep()
+    if (!/^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(key)) fail(400,'Invalid pack key.')
+    const job = jobs.get(key)
+    if (job) return jobSnapshot(job)
+    const entry = packs.get(key)
+    if (entry) {
+      return {
+        key: entry.key, modId: entry.modId, fileId: entry.fileId, name: entry.name,
+        archiveName: entry.name, stage: 'ready', source: 'server cache',
+        downloadedBytes: entry.size, totalBytes: entry.size,
+        extractedFiles: entry.files.length, totalFiles: entry.files.length,
+        extractedBytes: entry.size, startedAt: entry.accessed, updatedAt: entry.accessed,
+        error: null, manifest: manifestFor(entry)
+      }
+    }
+    fail(404,'No active download found for this pack.')
+  }
+
+  async function loadPack(modId, fileId, { asyncMode = false } = {}) {
     if (!idPattern.test(modId)) fail(400,'Invalid mod ID.')
     if (fileId !== undefined && fileId !== null && fileId !== '') {
       if (!idPattern.test(String(fileId))) fail(400,'Invalid file ID.')
@@ -335,13 +385,33 @@ export function gameBananaImporter({
     if (existing) {
       existing.accessed = Date.now()
       existing.expires = existing.accessed + cacheAge
-      return manifestFor(existing)
+      const manifest = manifestFor(existing)
+      return asyncMode ? { key, cached: true, stage: 'ready', manifest } : manifest
     }
     if (loading.has(key)) {
+      if (asyncMode) return { key, cached: false, stage: jobs.get(key)?.stage || 'connecting', progress: jobSnapshot(jobs.get(key)) }
       const entry = await loading.get(key)
       return manifestFor(entry)
     }
     if (loading.size >= 2) fail(429,'The server is busy downloading other packs. Try again in a moment.')
+
+    const nowStart = Date.now()
+    const state = {
+      key, modId, fileId: file.id,
+      name: listing.name || file.name,
+      archiveName: file.name,
+      stage: 'connecting',
+      source: 'gamebanana.com',
+      downloadedBytes: 0,
+      totalBytes: file.size || 0,
+      extractedFiles: 0,
+      totalFiles: 0,
+      extractedBytes: 0,
+      startedAt: nowStart,
+      updatedAt: nowStart,
+      error: null
+    }
+    jobs.set(key, state)
 
     const job = (async () => {
       const dir = join(cacheDir, key)
@@ -353,6 +423,8 @@ export function gameBananaImporter({
         let downloaded = false
         for (let hop = 0; hop < 6; hop++) {
           if (!allowedDownload(url)) fail(502,'GameBanana returned an unsupported download host.')
+          state.source = url.hostname
+          state.updatedAt = Date.now()
           const response = await fetcher(url, { redirect: 'manual', signal: downloadSignal })
           if ([301,302,303,307,308].includes(response.status)) {
             await response.body?.cancel()
@@ -360,17 +432,34 @@ export function gameBananaImporter({
             if (!target) break
             url = new URL(target, url)
           } else {
-            await saveStreamToFile(response, archivePath, maxArchiveBytes)
+            state.stage = 'downloading'
+            state.source = url.hostname
+            state.updatedAt = Date.now()
+            await saveStreamToFile(response, archivePath, maxArchiveBytes, (done, total) => {
+              state.downloadedBytes = done
+              if (total > 0) state.totalBytes = total
+              state.updatedAt = Date.now()
+            })
             downloaded = true
             break
           }
         }
         if (!downloaded) fail(502,'GameBanana could not resolve the archive download.')
 
+        state.stage = 'extracting'
+        state.updatedAt = Date.now()
         await rm(dir, { recursive: true, force: true })
         let extracted
         try {
-          extracted = await extractArchive(archivePath, dir, file.ext, { expandedLimit: maxExpandedBytes })
+          extracted = await extractArchive(archivePath, dir, file.ext, {
+            expandedLimit: maxExpandedBytes,
+            onProgress: info => {
+              if (info.extractedFiles !== undefined) state.extractedFiles = info.extractedFiles
+              if (info.totalFiles !== undefined) state.totalFiles = info.totalFiles
+              if (info.extractedBytes !== undefined) state.extractedBytes = info.extractedBytes
+              state.updatedAt = Date.now()
+            }
+          })
         } catch (error) {
           if (error.status) throw error
           fail(422,'Could not unpack this archive. ' + error.message)
@@ -394,18 +483,30 @@ export function gameBananaImporter({
         }
         packs.set(key, entry)
         cacheBytes += totalSize
+        state.stage = 'ready'
+        state.extractedFiles = files.length
+        state.totalFiles = files.length
+        state.extractedBytes = totalSize
+        state.updatedAt = now
         return entry
       } catch (error) {
         await rm(archivePath, { force: true }).catch(() => {})
         await rm(dir, { recursive: true, force: true }).catch(() => {})
+        state.stage = 'error'
+        state.error = error.status ? error.message : 'Could not download the GameBanana pack on the server. Try again shortly.'
+        state.updatedAt = Date.now()
         if (error.status) throw error
-        fail(502,'Could not download the GameBanana pack on the server. Try again shortly.')
+        fail(502, state.error)
       } finally {
         loading.delete(key)
       }
     })()
 
     loading.set(key, job)
+    if (asyncMode) {
+      job.catch(() => {})
+      return { key, cached: false, stage: state.stage, progress: jobSnapshot(state) }
+    }
     return manifestFor(await job)
   }
 
@@ -447,5 +548,5 @@ export function gameBananaImporter({
     }
   }
 
-  return { mods, profile, loadPack, openFile, sweep }
+  return { mods, profile, loadPack, getProgress, openFile, sweep }
 }

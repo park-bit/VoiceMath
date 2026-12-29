@@ -99,8 +99,30 @@
 </select>
 <button class="box">Search</button>
 </form>
-<div class="gb-status-row"><p id="gb-status" role="status"></p><button id="gb-cancel" type="button" class="box" hidden>Cancel</button></div>
+<div class="gb-status-row"><p id="gb-status" role="status"></p><button id="gb-show-progress" type="button" class="box" hidden>View progress</button><button id="gb-cancel" type="button" class="box" hidden>Cancel</button></div>
 <div id="gb-files" hidden></div>
+<section id="gb-progress" hidden aria-live="polite">
+<div class="gb-prog-head"><strong id="gb-prog-title"></strong><span id="gb-prog-file"></span></div>
+<ol class="gb-steps">
+<li data-step="download">1. Download on server</li>
+<li data-step="extract">2. Extract files</li>
+<li data-step="browser">3. Load in studio</li>
+</ol>
+<div class="gb-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="gb-bar-fill"></div></div>
+<dl class="gb-stats">
+<div><dt>Stage</dt><dd id="gb-stat-stage">Starting…</dd></div>
+<div><dt>Progress</dt><dd id="gb-stat-pct">—</dd></div>
+<div><dt>Downloaded</dt><dd id="gb-stat-bytes">—</dd></div>
+<div><dt>Speed / ETA</dt><dd id="gb-stat-speed">—</dd></div>
+<div><dt>Source</dt><dd id="gb-stat-source">—</dd></div>
+<div><dt>Files</dt><dd id="gb-stat-files">—</dd></div>
+</dl>
+<p id="gb-prog-error" role="alert" hidden></p>
+<div class="gb-prog-actions">
+<button id="gb-prog-back" type="button" class="box">Back to packs</button>
+<button id="gb-prog-cancel" type="button" class="box">Cancel</button>
+</div>
+</section>
 <div id="gb-grid"></div>
 <div id="gb-pages">
 <button id="gb-prev" type="button" class="box">Previous</button>

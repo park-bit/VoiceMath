@@ -100,7 +100,14 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
     if (path==='/api/gamebanana/load' && post) {
       const body=await json()
       const modId=body?.modId ? String(body.modId) : profileId(body?.url)
-      return send(await gameBanana.loadPack(modId, body?.fileId))
+      const asyncMode=Boolean(body?.async)
+      const result=await gameBanana.loadPack(modId, body?.fileId, { asyncMode })
+      if (asyncMode && result.stage!=='ready') res.statusCode=202
+      return send(result)
+    }
+    if (path.startsWith('/api/gamebanana/progress/') && req.method==='GET') {
+      const key=path.slice('/api/gamebanana/progress/'.length)
+      return send(gameBanana.getProgress(key))
     }
     if (path.startsWith('/api/gamebanana/file/') && (req.method==='GET' || req.method==='HEAD')) {
       const parts=path.slice('/api/gamebanana/file/'.length).split('/')

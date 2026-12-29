@@ -103,6 +103,52 @@ test('GameBanana category browser lists Dub Mode mods, downloads on the server, 
     assert.equal(partial.status,206)
     assert.equal((await partial.arrayBuffer()).byteLength,16)
     assert.equal((await fetch(target,{headers:{Range:'bytes=999999999-'}})).status,416)
+
+    const prog=await (await fetch(base+'gamebanana/progress/'+loaded.key)).json()
+    assert.equal(prog.stage,'ready')
+    assert.equal(prog.manifest.key,loaded.key)
+    assert.equal((await fetch(base+'gamebanana/progress/bad-key')).status,400)
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
+  }
+})
+
+test('async load returns 202 and reports progress until ready',async()=>{
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-async-'))
+  const original=new Blob([await readFile(new URL('../line1.wav',import.meta.url))],{type:'audio/wav'})
+  const archive=await pack({name:'Async scene',lines:[{start:0,duration:3,text:'Hello',original}]})
+  const fetcher=async url=>{
+    const parsed=new URL(url)
+    if(parsed.pathname==='/apiv11/Mod/12/ProfilePage'){
+      return Response.json({
+        _sName:'Async mod',_aGame:{_idRow:20674},_aCategory:{_idRow:44064},
+        _aFiles:[{_idRow:34,_sFile:'async.zip',_nFilesize:archive.size}]
+      })
+    }
+    if(parsed.pathname==='/dl/34') return new Response(archive,{headers:{'Content-Length':String(archive.size)}})
+    assert.fail('Unexpected '+url)
+  }
+  const server=studioServer({gameBananaOptions:{fetcher,cacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    const start=await fetch(base+'gamebanana/load',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({modId:'12',async:true})
+    })
+    assert.equal(start.status,202)
+    const { key }=await start.json()
+    let progress
+    for(let i=0;i<50;i++){
+      progress=await (await fetch(base+'gamebanana/progress/'+key)).json()
+      if(progress.stage==='ready') break
+      await new Promise(r=>setTimeout(r,20))
+    }
+    assert.equal(progress.stage,'ready')
+    assert.ok(progress.downloadedBytes>0)
+    assert.equal(progress.extractedFiles,progress.totalFiles)
+    assert.equal(progress.manifest.name,'Async mod')
   } finally {
     await new Promise(resolve=>server.close(resolve))
     await rm(cacheDir,{recursive:true,force:true})

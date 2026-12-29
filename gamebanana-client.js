@@ -17,36 +17,79 @@ async function post(path, data, signal) {
   }, signal)).json()
 }
 
+function formatSize(size) {
+  if (!Number.isFinite(size) || size <= 0) return '0 B'
+  if (size < 1024) return size + ' B'
+  if (size < 1024 * 1024) return (size / 1024).toFixed(0) + ' KB'
+  return (size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 1 : 2) + ' MB'
+}
+
+function formatEta(bytesLeft, bytesPerSec) {
+  if (!bytesPerSec || bytesPerSec <= 0 || !bytesLeft || bytesLeft <= 0) return ''
+  const secs = Math.ceil(bytesLeft / bytesPerSec)
+  if (secs < 60) return '~' + secs + 's left'
+  const mins = Math.floor(secs / 60)
+  return '~' + mins + 'm ' + (secs % 60) + 's left'
+}
+
+async function readStreamBytes(response, onChunk) {
+  if (!response.body?.getReader) {
+    const data = new Uint8Array(await response.arrayBuffer())
+    onChunk(data.byteLength)
+    return data
+  }
+  const reader = response.body.getReader()
+  const chunks = []
+  let received = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    received += value.byteLength
+    onChunk(value.byteLength)
+  }
+  const merged = new Uint8Array(received)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
+}
+
 async function loadFromManifest(manifest, onProgress, signal) {
   const files = Object.create(null)
   const list = manifest.files
   const totalBytes = list.reduce((sum, file) => sum + (file.size || 0), 0)
+  const startedAt = Date.now()
   let done = 0
   let loadedBytes = 0
   let cursor = 0
-  onProgress?.('Loading pack files (0/' + list.length + ')…')
+  onProgress?.({ loadedBytes: 0, totalBytes, done: 0, totalFiles: list.length, startedAt })
   async function worker() {
     while (cursor < list.length) {
       const file = list[cursor++]
       const response = await api('file/' + manifest.key + '/' + file.index, {}, signal)
-      const data = new Uint8Array(await response.arrayBuffer())
-      files[file.name] = data
+      files[file.name] = await readStreamBytes(response, delta => {
+        loadedBytes += delta
+        onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, currentFile: file.name })
+      })
       done++
-      loadedBytes += data.byteLength
-      const progress = totalBytes >= 1024 * 1024
-        ? ' (' + formatSize(loadedBytes) + ' / ' + formatSize(totalBytes) + ')'
-        : ' (' + done + '/' + list.length + ')'
-      onProgress?.('Loading pack files' + progress + '…')
+      onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, currentFile: file.name })
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
-  onProgress?.('Preparing studio…')
   return unpackFiles(files, manifest.name)
 }
 
-function formatSize(size) {
-  if (!size) return ''
-  return (size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1) + ' MB'
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(new DOMException('Cancelled.', 'AbortError'))
+    }, { once: true })
+  })
 }
 
 export function gameBananaBrowser(onImport) {
@@ -55,32 +98,152 @@ export function gameBananaBrowser(onImport) {
   const form = document.getElementById('gb-search')
   const status = document.getElementById('gb-status')
   const cancelButton = document.getElementById('gb-cancel')
+  const showProgressButton = document.getElementById('gb-show-progress')
   const grid = document.getElementById('gb-grid')
   const filesBox = document.getElementById('gb-files')
+  const pagesBar = document.getElementById('gb-pages')
   const prevButton = document.getElementById('gb-prev')
   const nextButton = document.getElementById('gb-next')
   const pageLabel = document.getElementById('gb-page-label')
+
+  const progressView = document.getElementById('gb-progress')
+  const progTitle = document.getElementById('gb-prog-title')
+  const progFile = document.getElementById('gb-prog-file')
+  const progError = document.getElementById('gb-prog-error')
+  const progBack = document.getElementById('gb-prog-back')
+  const progCancel = document.getElementById('gb-prog-cancel')
+  const barWrap = progressView.querySelector('.gb-bar')
+  const barFill = document.getElementById('gb-bar-fill')
+  const statStage = document.getElementById('gb-stat-stage')
+  const statPct = document.getElementById('gb-stat-pct')
+  const statBytes = document.getElementById('gb-stat-bytes')
+  const statSpeed = document.getElementById('gb-stat-speed')
+  const statSource = document.getElementById('gb-stat-source')
+  const statFiles = document.getElementById('gb-stat-files')
+  const stepItems = [...progressView.querySelectorAll('.gb-steps li')]
+
   let page = 1
   let totalPages = 1
   let selectedCard
   let controller
+  let hasActiveJob = false
 
-  document.getElementById('gb-close').onclick = () => dialog.close()
-  cancelButton.onclick = () => {
+  function showMode(mode) {
+    const isProgress = mode === 'progress'
+    progressView.hidden = !isProgress
+    form.hidden = isProgress
+    grid.hidden = isProgress
+    pagesBar.hidden = isProgress
+    if (isProgress) filesBox.hidden = true
+    showProgressButton.hidden = isProgress || !hasActiveJob
+  }
+
+  function setSteps(activeStep, completed = []) {
+    for (const item of stepItems) {
+      const name = item.dataset.step
+      item.classList.toggle('done', completed.includes(name))
+      item.classList.toggle('active', name === activeStep)
+    }
+  }
+
+  function setBar(pct, indeterminate = false) {
+    barWrap.classList.toggle('indeterminate', indeterminate)
+    if (indeterminate) {
+      barFill.style.width = ''
+      barWrap.removeAttribute('aria-valuenow')
+      return
+    }
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)))
+    barFill.style.width = clamped + '%'
+    barWrap.setAttribute('aria-valuenow', String(clamped))
+  }
+
+  function renderServerProgress(info) {
+    progTitle.textContent = info.name || progTitle.textContent
+    progFile.textContent = info.archiveName || progFile.textContent
+    progError.hidden = true
+    const elapsedSec = Math.max(0.1, (Date.now() - (info.startedAt || Date.now())) / 1000)
+    const speed = info.downloadedBytes / elapsedSec
+
+    if (info.stage === 'connecting') {
+      setSteps('download', [])
+      setBar(0, true)
+      statStage.textContent = 'Connecting to GameBanana'
+      statPct.textContent = '—'
+      statBytes.textContent = info.totalBytes ? '0 B / ' + formatSize(info.totalBytes) : '—'
+      statSpeed.textContent = '—'
+      statSource.textContent = (info.source || 'gamebanana.com') + ' → Server'
+      statFiles.textContent = '—'
+      status.textContent = 'Connecting to GameBanana…'
+    } else if (info.stage === 'downloading') {
+      setSteps('download', [])
+      const pct = info.totalBytes > 0 ? (info.downloadedBytes / info.totalBytes) * 100 : 0
+      setBar(pct, info.totalBytes <= 0)
+      statStage.textContent = 'Downloading on server'
+      statPct.textContent = info.totalBytes > 0 ? Math.round(pct) + '%' : 'Downloading'
+      statBytes.textContent = formatSize(info.downloadedBytes) + (info.totalBytes > 0 ? ' / ' + formatSize(info.totalBytes) : '')
+      const eta = info.totalBytes > 0 ? formatEta(info.totalBytes - info.downloadedBytes, speed) : ''
+      statSpeed.textContent = formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
+      statSource.textContent = (info.source || 'gamebanana.com') + ' → Server'
+      statFiles.textContent = '—'
+      status.textContent = 'Downloading on server: ' + statBytes.textContent + (info.totalBytes > 0 ? ' (' + Math.round(pct) + '%)' : '')
+    } else if (info.stage === 'extracting') {
+      setSteps('extract', ['download'])
+      const pct = info.totalFiles > 0 ? (info.extractedFiles / info.totalFiles) * 100 : 0
+      setBar(pct, info.totalFiles <= 0)
+      statStage.textContent = 'Extracting archive on server'
+      statPct.textContent = info.totalFiles > 0 ? Math.round(pct) + '%' : 'Extracting'
+      statBytes.textContent = formatSize(info.extractedBytes) + ' unpacked'
+      statSpeed.textContent = 'On server disk'
+      statSource.textContent = 'Server temp cache'
+      statFiles.textContent = info.totalFiles > 0 ? info.extractedFiles + ' / ' + info.totalFiles : String(info.extractedFiles)
+      status.textContent = 'Extracting files on server (' + statFiles.textContent + ')'
+    }
+  }
+
+  function renderBrowserProgress({ loadedBytes, totalBytes, done, totalFiles, startedAt }) {
+    setSteps('browser', ['download', 'extract'])
+    const pct = totalBytes > 0 ? (loadedBytes / totalBytes) * 100 : (totalFiles > 0 ? (done / totalFiles) * 100 : 0)
+    const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000)
+    const speed = loadedBytes / elapsedSec
+    const eta = totalBytes > 0 ? formatEta(totalBytes - loadedBytes, speed) : ''
+    setBar(pct, totalBytes <= 0 && totalFiles <= 0)
+    statStage.textContent = 'Loading into studio'
+    statPct.textContent = Math.round(pct) + '%'
+    statBytes.textContent = formatSize(loadedBytes) + (totalBytes > 0 ? ' / ' + formatSize(totalBytes) : '')
+    statSpeed.textContent = formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
+    statSource.textContent = 'Server cache → Browser'
+    statFiles.textContent = done + ' / ' + totalFiles
+    status.textContent = 'Loading into studio: ' + statBytes.textContent + ' (' + Math.round(pct) + '%)'
+  }
+
+  function cancelActive() {
     controller?.abort()
     controller = null
+    hasActiveJob = false
     setBusy(false)
+    showMode('list')
     status.textContent = 'Cancelled.'
   }
+
+  document.getElementById('gb-close').onclick = () => dialog.close()
+  cancelButton.onclick = cancelActive
+  progCancel.onclick = cancelActive
+  progBack.onclick = () => showMode('list')
+  showProgressButton.onclick = () => showMode('progress')
+
   dialog.addEventListener('close', () => {
     controller?.abort()
     controller = null
+    hasActiveJob = false
     setBusy(false)
+    showMode('list')
   })
 
   function setBusy(busy, card) {
     grid.classList.toggle('gb-busy', busy)
     cancelButton.hidden = !busy
+    progCancel.disabled = !busy
     if (selectedCard && card !== selectedCard) selectedCard.classList.remove('gb-selected')
     if (card) {
       selectedCard = card
@@ -94,24 +257,63 @@ export function gameBananaBrowser(onImport) {
     return controller.signal
   }
 
-  async function openPack(modId, fileId, card) {
+  async function openPack(modId, fileId, card, meta = {}) {
     const signal = resetAbort()
+    hasActiveJob = true
     setBusy(true, card)
+    progTitle.textContent = meta.modName || 'Loading pack'
+    progFile.textContent = meta.fileName || ''
+    progError.hidden = true
+    setSteps('download', [])
+    setBar(0, true)
+    statStage.textContent = 'Starting download on server'
+    statPct.textContent = '—'
+    statBytes.textContent = '—'
+    statSpeed.textContent = '—'
+    statSource.textContent = 'gamebanana.com → Server'
+    statFiles.textContent = '—'
+    showMode('progress')
     try {
-      filesBox.hidden = true
-      status.textContent = 'Downloading pack on the server…'
-      const manifest = await post('load', fileId ? { modId, fileId } : { modId }, signal)
-      const project = await loadFromManifest(manifest, text => { status.textContent = text }, signal)
+      const start = await post('load', { ...(fileId ? { modId, fileId } : { modId }), async: true }, signal)
+      let manifest = start.manifest
+      if (!manifest) {
+        if (start.progress) renderServerProgress(start.progress)
+        while (!signal.aborted) {
+          await wait(350, signal)
+          const progress = await (await api('progress/' + start.key, {}, signal)).json()
+          if (progress.stage === 'error') throw new Error(progress.error || 'Could not download pack on the server.')
+          if (progress.stage === 'ready') {
+            manifest = progress.manifest
+            break
+          }
+          renderServerProgress(progress)
+        }
+      }
+      if (!manifest || signal.aborted) return
+      progTitle.textContent = manifest.name
+      const project = await loadFromManifest(manifest, renderBrowserProgress, signal)
       if (!signal.aborted) {
+        setSteps('', ['download', 'extract', 'browser'])
+        setBar(100, false)
+        statStage.textContent = 'Ready'
+        statPct.textContent = '100%'
         onImport(project)
         dialog.close()
       }
     } catch (error) {
-      if (!signal.aborted) status.textContent = error.message
+      if (!signal.aborted) {
+        progError.textContent = error.message
+        progError.hidden = false
+        statStage.textContent = 'Failed'
+        setBar(0, false)
+        status.textContent = error.message
+      }
     } finally {
       if (controller?.signal === signal) {
         controller = null
+        hasActiveJob = false
         setBusy(false)
+        showProgressButton.hidden = true
       }
     }
   }
@@ -126,7 +328,7 @@ export function gameBananaBrowser(onImport) {
       if (signal.aborted) return
       const eligible = listing.files.filter(file => file.approved && !file.tooLarge)
       if (eligible.length === 1) {
-        await openPack(mod.id, eligible[0].id, card)
+        await openPack(mod.id, eligible[0].id, card, { modName: listing.name, fileName: eligible[0].name })
         return
       }
       if (!listing.files.length) {
@@ -147,7 +349,7 @@ export function gameBananaBrowser(onImport) {
         const note = file.tooLarge ? ' (over ' + maxMb + ' MB limit)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
         button.textContent = file.name + (file.size ? ' · ' + formatSize(file.size) : '') + note
         button.disabled = !file.approved || file.tooLarge
-        button.onclick = () => openPack(mod.id, file.id, card)
+        button.onclick = () => openPack(mod.id, file.id, card, { modName: listing.name, fileName: file.name })
         filesBox.append(button)
       }
       filesBox.hidden = false
@@ -231,6 +433,7 @@ export function gameBananaBrowser(onImport) {
 
   return {
     open() {
+      showMode('list')
       if (!dialog.open) dialog.showModal()
       fetchList(page)
     }
@@ -241,7 +444,7 @@ export function gameBananaForm(onImport, dialog) {
   const form = document.createElement('form')
   form.className = 'gamebanana-import'
   form.innerHTML = '<label>GameBanana mod URL<input name="url" type="url" placeholder="https://gamebanana.com/mods/…" required></label>'
-    + '<button class="box">Find ZIP files</button><label hidden>ZIP file<select name="file"></select></label>'
+    + '<button class="box">Find ZIP files</button><label hidden>Archive<select name="file"></select></label>'
     + '<p role="status"></p>'
   const link = form.elements.url
   const select = form.elements.file
@@ -286,9 +489,25 @@ export function gameBananaForm(onImport, dialog) {
           ? 'No compatible Dub Mode archive is available for server download.'
           : 'No supported archives are listed on this mod.'
       } else {
-        status.textContent = 'Downloading pack on the server…'
-        const manifest = await post('load', { url, fileId: select.value }, controller.signal)
-        const project = await loadFromManifest(manifest, text => { status.textContent = text }, controller.signal)
+        const start = await post('load', { url, fileId: select.value, async: true }, controller.signal)
+        let manifest = start.manifest
+        while (!manifest && !controller.signal.aborted) {
+          await wait(350, controller.signal)
+          const progress = await (await api('progress/' + start.key, {}, controller.signal)).json()
+          if (progress.stage === 'error') throw new Error(progress.error || 'Could not download pack on the server.')
+          if (progress.stage === 'ready') manifest = progress.manifest
+          else if (progress.stage === 'downloading') {
+            const pct = progress.totalBytes > 0 ? ' (' + Math.round((progress.downloadedBytes / progress.totalBytes) * 100) + '%)' : ''
+            status.textContent = 'Downloading on server: ' + formatSize(progress.downloadedBytes) + (progress.totalBytes > 0 ? ' / ' + formatSize(progress.totalBytes) : '') + pct
+          } else if (progress.stage === 'extracting') {
+            status.textContent = 'Extracting on server (' + progress.extractedFiles + '/' + (progress.totalFiles || '?') + ')…'
+          }
+        }
+        if (!manifest || controller.signal.aborted) return
+        const project = await loadFromManifest(manifest, info => {
+          const pct = info.totalBytes > 0 ? ' (' + Math.round((info.loadedBytes / info.totalBytes) * 100) + '%)' : ''
+          status.textContent = 'Loading into studio: ' + formatSize(info.loadedBytes) + (info.totalBytes > 0 ? ' / ' + formatSize(info.totalBytes) : '') + pct
+        }, controller.signal)
         if (!controller.signal.aborted) onImport(project)
       }
     } catch (error) {

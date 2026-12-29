@@ -106,7 +106,7 @@ function parseZip64Extra(extra, entry) {
   }
 }
 
-export async function extractZipStream(archivePath, outDir, { expandedLimit, maxEntries = 2048 }) {
+export async function extractZipStream(archivePath, outDir, { expandedLimit, maxEntries = 2048, onProgress }) {
   const handle = await open(archivePath, 'r')
   const files = []
   try {
@@ -187,6 +187,7 @@ export async function extractZipStream(archivePath, outDir, { expandedLimit, max
     }
 
     await mkdir(outDir, { recursive: true })
+    onProgress?.({ extractedFiles: 0, totalFiles: entries.length, extractedBytes: 0 })
     const totalState = { bytes: 0 }
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]
@@ -212,6 +213,7 @@ export async function extractZipStream(archivePath, outDir, { expandedLimit, max
         }
       }
       files.push({ name: entry.name, size: totalState.bytes - before, path: outPath })
+      onProgress?.({ extractedFiles: i + 1, totalFiles: entries.length, extractedBytes: totalState.bytes })
     }
     return files
   } finally {
@@ -232,7 +234,7 @@ async function listToolEntries(archivePath, tool) {
   return names.slice(1)
 }
 
-async function collectExtracted(root, prefix, outDir, state, files) {
+async function collectExtracted(root, prefix, outDir, state, files, onProgress) {
   const entries = await readdir(root)
   for (const name of entries) {
     const full = join(root, name)
@@ -240,7 +242,7 @@ async function collectExtracted(root, prefix, outDir, state, files) {
     const info = await lstat(full)
     if (info.isSymbolicLink()) continue
     if (info.isDirectory()) {
-      await collectExtracted(full, rel, outDir, state, files)
+      await collectExtracted(full, rel, outDir, state, files, onProgress)
       continue
     }
     if (!info.isFile() || !isPackEntry(rel)) continue
@@ -251,15 +253,18 @@ async function collectExtracted(root, prefix, outDir, state, files) {
     const outPath = join(outDir, String(files.length))
     await rename(full, outPath)
     files.push({ name: rel, size: info.size, path: outPath })
+    onProgress?.({ extractedFiles: files.length, totalFiles: state.totalFiles, extractedBytes: state.bytes })
   }
 }
 
-async function extractWithTool(archivePath, outDir, tool, { expandedLimit, maxEntries = 2048 }) {
+async function extractWithTool(archivePath, outDir, tool, { expandedLimit, maxEntries = 2048, onProgress }) {
   const names = await listToolEntries(archivePath, tool)
   if (names.length > maxEntries * 4) throw new Error('This archive contains too many entries.')
   for (const name of names) {
     if (isUnsafePath(name)) throw new Error('This archive contains unsafe file paths.')
   }
+  const totalFiles = names.filter(name => !name.endsWith('/') && isPackEntry(name)).length
+  onProgress?.({ extractedFiles: 0, totalFiles, extractedBytes: 0 })
   const rawDir = join(outDir, '_raw')
   await mkdir(rawDir, { recursive: true })
   try {
@@ -269,7 +274,7 @@ async function extractWithTool(archivePath, outDir, tool, { expandedLimit, maxEn
       await runFile(tool.cmd, ['x', '-y', '-bd', '-o' + rawDir, archivePath], { timeout: 120000, maxBuffer: 4 * MB })
     }
     const files = []
-    await collectExtracted(rawDir, '', outDir, { bytes: 0, expandedLimit, maxEntries }, files)
+    await collectExtracted(rawDir, '', outDir, { bytes: 0, expandedLimit, maxEntries, totalFiles }, files, onProgress)
     return files
   } finally {
     await rm(rawDir, { recursive: true, force: true }).catch(() => {})
