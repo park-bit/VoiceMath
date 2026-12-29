@@ -324,6 +324,23 @@ test('R2 cache uploads packs atomically, indexes manifests, and serves cached pa
   }
 })
 
+test('object storage cache infers Backblaze B2 region from endpoint and normalizes missing https scheme',async()=>{
+  const { createR2Cache } = await import('../r2.js')
+  let capturedAuth=''
+  const cache=createR2Cache({
+    endpoint:'s3.us-east-005.backblazeb2.com',
+    bucket:'voicemath-packs',
+    accessKeyId:'key-id',
+    secretAccessKey:'secret-key',
+    fetcher:async(_url,options)=>{
+      capturedAuth=options.headers?.Authorization||''
+      return new Response('',{status:404})
+    }
+  })
+  assert.equal(await cache.getManifest('12-34'),null)
+  assert.match(capturedAuth,/\/us-east-005\/s3\/aws4_request/)
+})
+
 test('streaming ZIP extractor supports deflate and store entries and ignores unsafe paths',async()=>{
   const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
   const { writeFile } = await import('node:fs/promises')

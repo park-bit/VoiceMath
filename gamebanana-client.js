@@ -62,7 +62,7 @@ async function loadFromManifest(manifest, onProgress, signal) {
   const list = manifest.files
   const totalBytes = list.reduce((sum, file) => sum + (file.size || 0), 0)
   const fromR2 = list.some(file => typeof file.url === 'string' && file.url.startsWith('https://'))
-  const sourceLabel = fromR2 ? 'Cloudflare R2 → Browser' : manifest.source === 'r2' ? 'Cloudflare R2 (via server) → Browser' : 'Server cache → Browser'
+  const sourceLabel = fromR2 ? 'Cloud cache → Browser' : manifest.source === 'r2' ? 'Cloud cache (via server) → Browser' : 'Server cache → Browser'
   const startedAt = Date.now()
   let done = 0
   let loadedBytes = 0
@@ -74,7 +74,7 @@ async function loadFromManifest(manifest, onProgress, signal) {
       let response
       if (typeof file.url === 'string' && file.url.startsWith('https://')) {
         response = await fetch(file.url, { signal })
-        if (!response.ok) throw new Error('Could not load cached pack file from Cloudflare R2.')
+        if (!response.ok) throw new Error('Could not load cached pack file from cloud storage.')
       } else {
         response = await api('file/' + manifest.key + '/' + file.index, {}, signal)
       }

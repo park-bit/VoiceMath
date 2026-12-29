@@ -36,22 +36,31 @@ function parseContentRange(header) {
   }
 }
 
+function inferRegion(endpointUrl, explicitRegion) {
+  if (explicitRegion) return explicitRegion.trim()
+  const b2 = /^https:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com/i.exec(endpointUrl)
+  if (b2) return b2[1]
+  return 'auto'
+}
+
 export function createR2Cache({
   accountId = process.env.R2_ACCOUNT_ID || '',
   endpoint = process.env.R2_ENDPOINT || '',
+  region: explicitRegion = process.env.R2_REGION || '',
   bucket = process.env.R2_BUCKET || '',
   accessKeyId = process.env.R2_ACCESS_KEY_ID || '',
   secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || '',
   publicUrl = process.env.R2_PUBLIC_URL || '',
   fetcher = fetch
 } = {}) {
-  const baseEndpoint = (endpoint || (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '')).replace(/\/+$/, '')
+  const rawEndpoint = (endpoint || (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '')).trim().replace(/\/+$/, '')
+  const baseEndpoint = rawEndpoint && !/^https?:\/\//i.test(rawEndpoint) ? 'https://' + rawEndpoint : rawEndpoint
   const rawPublic = publicUrl.trim().replace(/\/+$/, '')
   const normalizedPublic = rawPublic.startsWith('https://') ? rawPublic : ''
   const enabled = Boolean(baseEndpoint && bucket && accessKeyId && secretAccessKey)
   const knownKeys = new Set()
   const knownMods = new Set()
-  const region = 'auto'
+  const region = inferRegion(baseEndpoint, explicitRegion)
   const service = 's3'
   let indexed = false
 
@@ -136,7 +145,7 @@ export function createR2Cache({
     const { url, headers } = signRequest('GET', objectPath(`packs/${packKey}/manifest.json`))
     const response = await fetcher(url, { headers, signal: AbortSignal.timeout(10000) })
     if (response.status === 404) return null
-    if (!response.ok) throw Object.assign(new Error('Could not read pack cache from R2.'), { status: 502 })
+    if (!response.ok) throw Object.assign(new Error('Could not read pack cache from object storage.'), { status: 502 })
     const manifest = await response.json()
     markKnown(packKey)
     if (normalizedPublic && Array.isArray(manifest.files)) {
@@ -205,7 +214,7 @@ export function createR2Cache({
       throw Object.assign(new Error('Requested range is not satisfiable.'), { status: 416 })
     }
     if (!response.ok || !response.body) {
-      throw Object.assign(new Error('Could not read pack file from R2.'), { status: 502 })
+      throw Object.assign(new Error('Could not read pack file from object storage.'), { status: 502 })
     }
     const size = Number(response.headers.get('content-length')) || 0
     const range = response.status === 206 ? parseContentRange(response.headers.get('content-range')) : null

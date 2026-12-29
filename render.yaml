@@ -9,7 +9,9 @@ services:
         value: "1"
       - key: VOICEMATH_GAMEBANANA_FILES
         sync: false
-      - key: R2_ACCOUNT_ID
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_REGION
         sync: false
       - key: R2_BUCKET
         sync: false

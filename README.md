@@ -28,17 +28,18 @@ Select **Browse GameBanana packs** (or **GameBanana** in the Packs drawer) to br
 
 By default the server accepts archives up to 512 MiB compressed and 512 MiB unpacked, keeping up to 768 MiB cached for 30 minutes (oldest entries are evicted first) so everyone in a multiplayer room shares the same server-side cache. Configure limits with `VOICEMATH_MAX_PACK_MB`, `VOICEMATH_MAX_EXPANDED_MB`, `VOICEMATH_CACHE_MB`, and `VOICEMATH_CACHE_DIR`. `.zip` works with no extra tools; `.rar` and `.7z` are enabled automatically when `bsdtar` (libarchive) or `7z` is installed (included in the `Dockerfile`). Optionally set `VOICEMATH_GAMEBANANA_FILES` to a comma-separated list of `modId:fileId` pairs to restrict server downloads to specific files.
 
-## Persistent pack cache with Cloudflare R2 (optional)
+## Persistent pack cache with Backblaze B2 or Cloudflare R2 (optional)
 
-Set these environment variables on Render (or any host) to permanently cache extracted GameBanana packs in Cloudflare R2 (10 GB free storage, zero egress):
+Set these environment variables on Render (or any host) to permanently cache extracted GameBanana packs in S3-compatible object storage such as **Backblaze B2** (10 GB free, no credit card required) or **Cloudflare R2** (10 GB free, zero egress):
 
-- `R2_ACCOUNT_ID`: Cloudflare account ID (or set `R2_ENDPOINT` directly for another S3-compatible endpoint).
+- `R2_ENDPOINT`: S3-compatible endpoint (for Backblaze B2, the bucket's **Endpoint**, e.g. `https://s3.us-west-004.backblazeb2.com`; the SigV4 region is detected automatically). For Cloudflare R2, you can set `R2_ACCOUNT_ID` instead.
+- `R2_REGION` (optional): Override the SigV4 region if using another S3-compatible provider.
 - `R2_BUCKET`: Bucket name (for example `voicemath-packs`).
-- `R2_ACCESS_KEY_ID`: R2 API token access key ID with Object Read & Write permissions on that bucket.
-- `R2_SECRET_ACCESS_KEY`: R2 API token secret access key.
-- `R2_PUBLIC_URL` (optional): Public bucket/custom domain URL (must start with `https://`). When set, browsers download cached packs directly from Cloudflare's edge CDN instead of through Render (configure CORS on the bucket to allow `GET` from your app origin). When unset, the server proxies R2 files with signed `GET` and HTTP `Range` requests.
+- `R2_ACCESS_KEY_ID`: Scoped application key ID with Read & Write access to that bucket (do not use a master key).
+- `R2_SECRET_ACCESS_KEY`: Corresponding application key secret.
+- `R2_PUBLIC_URL` (optional): Public HTTPS base URL for direct browser downloads with CORS enabled. Leave blank to stream through the server with signed `GET` and HTTP `Range` requests.
 
-After a pack is downloaded once from GameBanana, it is uploaded to R2 in the background under `packs/<modId>-<fileId>/` (`manifest.json` last so partial uploads are ignored). Future loads skip GameBanana completely, even after Render sleeps or restarts. Without these variables, VoiceMath falls back to the 30-minute local temp disk cache.
+After a pack is downloaded once from GameBanana, it is uploaded in the background under `packs/<modId>-<fileId>/` (`manifest.json` last so partial uploads are ignored). Future loads skip GameBanana completely, even after Render sleeps or restarts. Without these variables, VoiceMath falls back to the 30-minute local temp disk cache.
 
 ## Hosting on Render
 
