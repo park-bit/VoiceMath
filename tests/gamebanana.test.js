@@ -155,6 +155,57 @@ test('async load returns 202 and reports progress until ready',async()=>{
   }
 })
 
+test('parallel Range downloader reassembles files over 8 MiB accurately',async()=>{
+  const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-parallel-'))
+  const big=new Uint8Array(9*1024*1024)
+  for(let i=0;i<big.length;i+=4096) big[i]=i&255
+  const archive=zipSync({'big.wav':big,'big.txt':strToU8('Voice: Big clip')},{level:0})
+  let rangeCalls=0
+  const fetcher=async(url,options={})=>{
+    const parsed=new URL(url)
+    if(parsed.pathname==='/apiv11/Mod/12/ProfilePage'){
+      return Response.json({
+        _sName:'Parallel mod',_aGame:{_idRow:20674},_aCategory:{_idRow:44064},
+        _aFiles:[{_idRow:34,_sFile:'big.zip',_nFilesize:archive.byteLength}]
+      })
+    }
+    if(parsed.pathname==='/dl/34'){
+      const range=options.headers?.Range
+      if(range){
+        rangeCalls++
+        const [,s,e]=/bytes=(\d+)-(\d+)/.exec(range)
+        const start=Number(s),end=Number(e)
+        return new Response(archive.subarray(start,end+1),{
+          status:206,
+          headers:{'Content-Range':`bytes ${start}-${end}/${archive.byteLength}`,'Content-Length':String(end-start+1)}
+        })
+      }
+      return new Response(archive,{
+        headers:{'Content-Length':String(archive.byteLength),'Accept-Ranges':'bytes'}
+      })
+    }
+    assert.fail('Unexpected '+url)
+  }
+  const server=studioServer({gameBananaOptions:{fetcher,cacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    const manifest=await (await fetch(base+'gamebanana/load',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({modId:'12'})
+    })).json()
+    assert.ok(rangeCalls>=3)
+    const wav=manifest.files.find(f=>f.name==='big.wav')
+    const data=new Uint8Array(await (await fetch(base+'gamebanana/file/'+manifest.key+'/'+wav.index)).arrayBuffer())
+    assert.equal(data.byteLength,big.byteLength)
+    for(let i=0;i<big.length;i+=4096) assert.equal(data[i],big[i])
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
+  }
+})
+
 test('streaming ZIP extractor supports deflate and store entries and ignores unsafe paths',async()=>{
   const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
   const { writeFile } = await import('node:fs/promises')

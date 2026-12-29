@@ -1,4 +1,4 @@
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { mkdir, open, rm, stat } from 'node:fs/promises'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -110,6 +110,79 @@ async function saveStreamToFile(response, targetPath, limit, onProgress) {
   })
   await pipeline(Readable.fromWeb(response.body), limiter, createWriteStream(targetPath))
   return length
+}
+
+async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress) {
+  const chunkSize = 4 * MB
+  const workers = Math.min(6, Math.ceil(totalBytes / chunkSize))
+  const ranges = []
+  for (let start = 0; start < totalBytes; start += chunkSize) {
+    ranges.push({ start, end: Math.min(start + chunkSize - 1, totalBytes - 1) })
+  }
+  const handle = await open(targetPath, 'w')
+  try {
+    await handle.truncate(totalBytes)
+  } finally {
+    await handle.close()
+  }
+  let completed = 0
+  const inFlight = new Map()
+  const report = () => {
+    let active = 0
+    for (const value of inFlight.values()) active += value
+    onProgress?.(completed + active, totalBytes)
+  }
+  let cursor = 0
+  async function fetchRange(range, index) {
+    let lastError
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        inFlight.set(index, 0)
+        const response = await fetcher(url, {
+          headers: { Range: 'bytes=' + range.start + '-' + range.end },
+          signal: AbortSignal.timeout(90000)
+        })
+        if (response.status !== 206 || !response.body) {
+          await response.body?.cancel()
+          throw Object.assign(new Error('Range requests unavailable.'), { noRange: true })
+        }
+        const expected = range.end - range.start + 1
+        let written = 0
+        const checker = new Transform({
+          transform(chunk, _encoding, callback) {
+            written += chunk.byteLength
+            if (written > expected) {
+              callback(new Error('Unexpected chunk size from GameBanana.'))
+              return
+            }
+            inFlight.set(index, written)
+            report()
+            callback(null, chunk)
+          }
+        })
+        await pipeline(Readable.fromWeb(response.body), checker, createWriteStream(targetPath, { flags: 'r+', start: range.start }))
+        if (written !== expected) throw new Error('Incomplete chunk from GameBanana.')
+        inFlight.delete(index)
+        completed += written
+        report()
+        return
+      } catch (error) {
+        inFlight.delete(index)
+        report()
+        if (error.noRange) throw error
+        lastError = error
+      }
+    }
+    throw lastError || new Error('Could not download chunk from GameBanana.')
+  }
+  async function worker() {
+    while (cursor < ranges.length) {
+      const index = cursor++
+      await fetchRange(ranges[index], index)
+    }
+  }
+  report()
+  await Promise.all(Array.from({ length: workers }, worker))
 }
 
 function parseRange(header, totalSize) {
@@ -418,28 +491,49 @@ export function gameBananaImporter({
       const archivePath = join(cacheDir, key + '.' + file.ext)
       try {
         await mkdir(cacheDir, { recursive: true })
-        const downloadSignal = AbortSignal.timeout(180000)
         let url = new URL(gameBanana + '/dl/' + file.id)
         let downloaded = false
         for (let hop = 0; hop < 6; hop++) {
           if (!allowedDownload(url)) fail(502,'GameBanana returned an unsupported download host.')
           state.source = url.hostname
           state.updatedAt = Date.now()
-          const response = await fetcher(url, { redirect: 'manual', signal: downloadSignal })
+          const response = await fetcher(url, { redirect: 'manual', signal: AbortSignal.timeout(15 * 60 * 1000) })
           if ([301,302,303,307,308].includes(response.status)) {
             await response.body?.cancel()
             const target = response.headers.get('location')
             if (!target) break
             url = new URL(target, url)
           } else {
+            const headerLength = Number(response.headers.get('content-length'))
+            const acceptsRanges = /bytes/i.test(response.headers.get('accept-ranges') || '')
             state.stage = 'downloading'
             state.source = url.hostname
-            state.updatedAt = Date.now()
-            await saveStreamToFile(response, archivePath, maxArchiveBytes, (done, total) => {
+            state.startedAt = Date.now()
+            state.updatedAt = state.startedAt
+            const reportDownload = (done, total) => {
               state.downloadedBytes = done
               if (total > 0) state.totalBytes = total
               state.updatedAt = Date.now()
-            })
+            }
+            if (headerLength > maxArchiveBytes) {
+              await response.body?.cancel()
+              fail(413,'This pack exceeds the server download limit.')
+            }
+            if (acceptsRanges && headerLength >= 8 * MB && response.ok) {
+              await response.body?.cancel()
+              try {
+                await downloadParallel(url, archivePath, headerLength, fetcher, reportDownload)
+                downloaded = true
+                break
+              } catch (error) {
+                if (!error.noRange) throw error
+                const fallback = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000) })
+                await saveStreamToFile(fallback, archivePath, maxArchiveBytes, reportDownload)
+                downloaded = true
+                break
+              }
+            }
+            await saveStreamToFile(response, archivePath, maxArchiveBytes, reportDownload)
             downloaded = true
             break
           }
