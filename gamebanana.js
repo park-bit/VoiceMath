@@ -1,13 +1,41 @@
-import { extractFiles } from './packs.js'
+import { mkdir, rm, stat } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { detectArchiveTool, extractArchive } from './archive.js'
 
 const MB = 1024 * 1024
-const archiveLimit = 64 * MB
-const expandedLimit = 96 * MB
 const metaLimit = 2 * MB
-const cacheAge = 15 * 60 * 1000
+const cacheAge = 30 * 60 * 1000
+const listCacheAge = 60 * 1000
 const gameBanana = 'https://gamebanana.com'
+const gameId = '20674'
+export const categoryId = '44064'
+export const categoryUrl = gameBanana + '/mods/cats/' + categoryId
 const idPattern = /^[1-9]\d{0,9}$/
+const sorts = new Set(['new', 'default', 'updated'])
+const mimeByExt = {
+  svg: 'image/svg+xml',
+  wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', opus: 'audio/ogg',
+  flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', weba: 'audio/webm',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+  gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm',
+  ogv: 'video/ogg', mov: 'video/quicktime', txt: 'text/plain; charset=utf-8',
+  ini: 'text/plain; charset=utf-8', json: 'application/json; charset=utf-8'
+}
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}) }
+
+function parsePositiveMb(value, fallback) {
+  const num = Number(value)
+  return Number.isFinite(num) && num >= 16 && num <= 2048 ? Math.floor(num) * MB : fallback
+}
+
+function archiveExt(name) {
+  const match = /\.(zip|rar|7z)$/i.exec(name || '')
+  return match ? match[1].toLowerCase() : ''
+}
 
 export function profileId(link) {
   let url
@@ -21,31 +49,198 @@ export function profileId(link) {
 function allowedDownload(url) {
   if (url.protocol !== 'https:' || url.port || url.username || url.password) return false
   if (url.hostname === 'gamebanana.com') return /^\/dl\/[1-9]\d{0,9}\/?$/.test(url.pathname)
-  return /^files(?:-cdn)?\.gamebanana\.com$/.test(url.hostname) && /^\/.*\.zip$/i.test(url.pathname)
+  return /^(?:files(?:-cdn)?|filecache\d*)\.gamebanana\.com$/.test(url.hostname) && /^\/.*\.(?:zip|rar|7z)$/i.test(url.pathname)
+}
+
+function safeThumbnail(media) {
+  const image = media?._aImages?.[0]
+  if (!image?._sBaseUrl) return ''
+  const file = image._sFile220 || image._sFile530 || image._sFile
+  if (!file) return ''
+  const candidate = image._sBaseUrl.replace(/\/$/, '') + '/' + file
+  return /^https:\/\/images\.gamebanana\.com\/[\w./-]+$/i.test(candidate) ? candidate : ''
+}
+
+function isDubCategory(data) {
+  return String(data?._aGame?._idRow) === gameId &&
+    (String(data?._aCategory?._idRow) === categoryId || String(data?._aSuperCategory?._idRow) === categoryId)
+}
+
+function fileMime(name) {
+  const ext = name.split('.').pop().toLowerCase()
+  return mimeByExt[ext] || 'application/octet-stream'
 }
 
 async function bytes(response, limit) {
   if (!response.ok || !response.body) fail(response.status === 404 ? 404 : 502,'GameBanana could not return that file or mod.')
   if (Number(response.headers.get('content-length')) > limit) {
     await response.body.cancel()
-    fail(413,'This file is too large for online import.')
+    fail(413,'This response is too large.')
   }
   const chunks = []
   let length = 0
   for await (const chunk of response.body) {
     length += chunk.byteLength
-    if (length > limit) fail(413,'This file is too large for online import.')
+    if (length > limit) fail(413,'This response is too large.')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks,length)
 }
 
-export function gameBananaImporter({ approved = '', fetcher = fetch } = {}) {
+async function saveStreamToFile(response, targetPath, limit) {
+  if (!response.ok || !response.body) fail(response.status === 404 ? 404 : 502,'GameBanana could not return that file.')
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body.cancel()
+    fail(413,'This pack exceeds the server download limit.')
+  }
+  let length = 0
+  const limiter = new Transform({
+    transform(chunk, _encoding, callback) {
+      length += chunk.byteLength
+      if (length > limit) {
+        callback(Object.assign(new Error('This pack exceeds the server download limit.'), { status: 413 }))
+        return
+      }
+      callback(null, chunk)
+    }
+  })
+  await pipeline(Readable.fromWeb(response.body), limiter, createWriteStream(targetPath))
+  return length
+}
+
+function parseRange(header, totalSize) {
+  if (!header || totalSize <= 0) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match) return { invalid: true }
+  const [, startText, endText] = match
+  if (!startText && !endText) return { invalid: true }
+  let start, end
+  if (!startText) {
+    const suffix = Number(endText)
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { invalid: true }
+    start = Math.max(0, totalSize - suffix)
+    end = totalSize - 1
+  } else {
+    start = Number(startText)
+    end = endText ? Number(endText) : totalSize - 1
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= totalSize || start > end) {
+      return { invalid: true }
+    }
+    end = Math.min(end, totalSize - 1)
+  }
+  return { start, end }
+}
+
+export function gameBananaImporter({
+  approved = '',
+  fetcher = fetch,
+  cacheDir = process.env.VOICEMATH_CACHE_DIR || join(tmpdir(),'voicemath-gamebanana'),
+  maxArchiveBytes = parsePositiveMb(process.env.VOICEMATH_MAX_PACK_MB, 512 * MB),
+  maxExpandedBytes = parsePositiveMb(process.env.VOICEMATH_MAX_EXPANDED_MB, 512 * MB),
+  cacheBytesLimit = parsePositiveMb(process.env.VOICEMATH_CACHE_MB, 768 * MB)
+} = {}) {
   const allowed = new Set(approved.split(',').map(entry=>entry.trim()).filter(entry=>/^[1-9]\d{0,9}:[1-9]\d{0,9}$/.test(entry)))
-  let cached
-  let active = false
+  const restricted = allowed.size > 0
+  const packs = new Map()
+  const listCache = new Map()
+  const loading = new Map()
   let metadataActive = 0
-  const sweep = () => { if (cached && cached.expires <= Date.now()) cached = undefined }
+  let cacheBytes = 0
+  const maxArchiveMb = Math.floor(maxArchiveBytes / MB)
+
+  const canImport = (modId, fileId, inCategory) => restricted ? allowed.has(modId+':'+fileId) : inCategory
+
+  function removePack(key) {
+    const entry = packs.get(key)
+    if (!entry) return
+    packs.delete(key)
+    cacheBytes = Math.max(0, cacheBytes - entry.size)
+    rm(entry.dir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  function sweep() {
+    const now = Date.now()
+    for (const [key, entry] of packs) {
+      if (entry.expires <= now) removePack(key)
+    }
+    for (const [key, entry] of listCache) {
+      if (entry.expires <= now) listCache.delete(key)
+    }
+  }
+
+  function evictFor(needed) {
+    sweep()
+    while (cacheBytes + needed > cacheBytesLimit && packs.size) {
+      const oldest = [...packs.entries()].sort((a,b) => a[1].accessed - b[1].accessed)[0]
+      removePack(oldest[0])
+    }
+  }
+
+  function isCached(modId) {
+    sweep()
+    for (const entry of packs.values()) {
+      if (entry.modId === modId) return true
+    }
+    return false
+  }
+
+  async function mods({ page = 1, sort = 'new', query = '' } = {}) {
+    const pageNum = Number(page)
+    if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > 500) fail(400,'Invalid page number.')
+    const sortKey = sorts.has(sort) ? sort : 'new'
+    const search = typeof query === 'string' ? query.trim().slice(0, 80) : ''
+    const cacheKey = sortKey + ':' + pageNum + ':' + search.toLowerCase()
+    sweep()
+    const hit = listCache.get(cacheKey)
+    if (hit) {
+      return { ...hit.data, mods: hit.data.mods.map(mod => ({ ...mod, cached: isCached(mod.id) })) }
+    }
+    if (metadataActive >= 4) fail(429,'GameBanana is busy. Try again in a moment.')
+    metadataActive++
+    try {
+      const params = new URLSearchParams({ _nPage: String(pageNum), _sSort: sortKey })
+      params.append('_aCategoryRowIds[]', categoryId)
+      if (search) params.set('_sName', search)
+      const response = await fetcher(gameBanana + '/apiv11/Game/' + gameId + '/Subfeed?' + params, {
+        redirect: 'error', signal: AbortSignal.timeout(10000), headers: { Accept: 'application/json' }
+      })
+      const data = JSON.parse((await bytes(response, metaLimit)).toString('utf8'))
+      const records = Array.isArray(data._aRecords) ? data._aRecords : []
+      const meta = data._aMetadata || {}
+      const items = records.flatMap(record => {
+        const id = String(record?._idRow || '')
+        if (!idPattern.test(id)) return []
+        return [{
+          id,
+          name: String(record._sName || 'GameBanana mod'),
+          url: gameBanana + '/mods/' + id,
+          author: String(record._aSubmitter?._sName || ''),
+          category: String(record._aSubCategory?._sName || 'Dub Mode'),
+          thumbnail: safeThumbnail(record._aPreviewMedia),
+          cached: isCached(id)
+        }]
+      })
+      const extraFormats = Boolean(await detectArchiveTool())
+      const result = {
+        categoryUrl,
+        maxArchiveMb,
+        formats: extraFormats ? ['zip', 'rar', '7z'] : ['zip'],
+        page: pageNum,
+        perPage: Number(meta._nPerpage) || 15,
+        total: Number(meta._nRecordCount) || items.length,
+        complete: Boolean(meta._bIsComplete),
+        mods: items
+      }
+      if (listCache.size >= 64) listCache.delete(listCache.keys().next().value)
+      listCache.set(cacheKey, { expires: Date.now() + listCacheAge, data: result })
+      return result
+    } catch (error) {
+      if (error.status) throw error
+      fail(502,'Could not load packs from GameBanana. Try again shortly.')
+    } finally {
+      metadataActive--
+    }
+  }
 
   async function profile(modId) {
     if (!idPattern.test(modId)) fail(400,'Invalid mod ID.')
@@ -56,16 +251,34 @@ export function gameBananaImporter({ approved = '', fetcher = fetch } = {}) {
         redirect:'error', signal:AbortSignal.timeout(10000), headers:{Accept:'application/json'}
       })
       const data = JSON.parse((await bytes(response,metaLimit)).toString('utf8'))
+      const inCategory = isDubCategory(data)
+      const extraFormats = Boolean(await detectArchiveTool())
       const list = Array.isArray(data._aFiles) ? data._aFiles : []
       const files = list.flatMap(file=>{
         const id = String(file._idRow)
         const name = String(file._sFile || '')
-        if (!idPattern.test(id) || !/\.zip$/i.test(name)) return []
+        const ext = archiveExt(name)
+        if (!idPattern.test(id) || !ext) return []
+        const supported = ext === 'zip' || extraFormats
+        if (!supported) return []
         const size = Number(file._nFilesize)
-        return [{id,name,size:Number.isFinite(size)&&size>0?size:null,
-          approved:allowed.has(modId+':'+id), tooLarge:size>archiveLimit}]
+        return [{
+          id, name, ext,
+          size: Number.isFinite(size)&&size>0?size:null,
+          approved: canImport(modId, id, inCategory),
+          tooLarge: size>maxArchiveBytes,
+          cached: packs.has(modId+'-'+id)
+        }]
       })
-      return {modId,name:String(data._sName||'GameBanana mod'),files}
+      return {
+        modId,
+        maxArchiveMb,
+        formats: extraFormats ? ['zip', 'rar', '7z'] : ['zip'],
+        name: String(data._sName||'GameBanana mod'),
+        url: gameBanana + '/mods/' + modId,
+        inCategory,
+        files
+      }
     } catch (error) {
       if(error.status) throw error
       fail(502,'Could not read the GameBanana mod. Try again shortly.')
@@ -74,55 +287,165 @@ export function gameBananaImporter({ approved = '', fetcher = fetch } = {}) {
     }
   }
 
-  async function importPack(modId,fileId,signal) {
-    const key=modId+':'+fileId
-    if (!allowed.has(key)) fail(403,'This ZIP is not enabled for server import. Ask the server owner to add its mod and file IDs.')
-    sweep()
-    if (cached?.key === key) {
-      cached.expires=Date.now()+cacheAge
-      return cached
-    }
-    if (active) fail(429,'Another pack is being prepared. Try again in a moment.')
-    active=true
-    cached=undefined
-    try {
-      const listing=await profile(modId)
-      const file=listing.files.find(entry=>entry.id===fileId)
-      if (!file) fail(404,'The selected ZIP is no longer listed on this mod.')
-      if (file.tooLarge) fail(413,'Online imports support ZIP files up to 64 MiB.')
-      const downloadSignal=AbortSignal.any([signal,AbortSignal.timeout(45000)])
-      let url=new URL(gameBanana+'/dl/'+file.id)
-      let archive
-      for (let hop=0; hop<4; hop++) {
-        if (!allowedDownload(url)) fail(502,'GameBanana returned an unsupported download host.')
-        const response=await fetcher(url,{redirect:'manual',signal:downloadSignal})
-        if ([301,302,303,307,308].includes(response.status)) {
-          await response.body?.cancel()
-          const target=response.headers.get('location')
-          if (!target) break
-          url=new URL(target,url)
-        } else {
-          archive=await bytes(response,archiveLimit)
-          break
-        }
-      }
-      if (!archive) fail(502,'GameBanana could not resolve the ZIP download.')
-      let files
-      try { files=Object.entries(extractFiles(archive,expandedLimit)) }
-      catch (error) { fail(422,'Could not unpack this ZIP. '+error.message) }
-      if (!files.length) fail(422,'This ZIP does not contain compatible voice pack files.')
-      const header=Buffer.from(JSON.stringify({name:file.name,files:files.map(([name,data])=>[name,data.byteLength])}))
-      if (header.byteLength>metaLimit) fail(422,'This ZIP has too many file names.')
-      const prefix=Buffer.alloc(4)
-      prefix.writeUInt32BE(header.byteLength)
-      cached={key,expires:Date.now()+cacheAge,chunks:[prefix,header,...files.map(([,data])=>data)]}
-      return cached
-    } catch (error) {
-      if (error.status) throw error
-      fail(502,'Could not prepare the GameBanana ZIP. Try again shortly.')
-    } finally {
-      active=false
+  function manifestFor(entry) {
+    return {
+      key: entry.key,
+      modId: entry.modId,
+      fileId: entry.fileId,
+      name: entry.name,
+      files: entry.files.map((file, index) => ({
+        index, name: file.name, size: file.size, type: file.type
+      }))
     }
   }
-  return {profile,importPack,sweep}
+
+  async function loadPack(modId, fileId) {
+    if (!idPattern.test(modId)) fail(400,'Invalid mod ID.')
+    if (fileId !== undefined && fileId !== null && fileId !== '') {
+      if (!idPattern.test(String(fileId))) fail(400,'Invalid file ID.')
+      fileId = String(fileId)
+    } else {
+      fileId = ''
+    }
+
+    const listing = await profile(modId)
+    const file = fileId
+      ? listing.files.find(entry => entry.id === fileId)
+      : listing.files.find(entry => entry.approved && !entry.tooLarge)
+    if (!file) {
+      if (!listing.files.length) fail(404,'This mod does not include a supported archive file.')
+      if (!fileId && listing.files.every(entry => entry.tooLarge))
+        fail(413,'This pack exceeds the ' + maxArchiveMb + ' MiB server download limit.')
+      if (!fileId && listing.files.every(entry => !entry.approved))
+        fail(403, restricted
+          ? 'No archive on this mod is enabled on this server.'
+          : 'Only packs from the GameBanana Dub Mode category can be loaded.')
+      fail(404,'The selected archive is no longer listed on this mod.')
+    }
+    if (!file.approved) {
+      fail(403, restricted
+        ? 'This archive is not enabled on this server. Ask the server owner to add its mod and file IDs.'
+        : 'Only packs from the GameBanana Dub Mode category can be loaded.')
+    }
+    if (file.tooLarge) fail(413,'Server downloads support archives up to ' + maxArchiveMb + ' MiB.')
+
+    const key = modId + '-' + file.id
+    sweep()
+    const existing = packs.get(key)
+    if (existing) {
+      existing.accessed = Date.now()
+      existing.expires = existing.accessed + cacheAge
+      return manifestFor(existing)
+    }
+    if (loading.has(key)) {
+      const entry = await loading.get(key)
+      return manifestFor(entry)
+    }
+    if (loading.size >= 2) fail(429,'The server is busy downloading other packs. Try again in a moment.')
+
+    const job = (async () => {
+      const dir = join(cacheDir, key)
+      const archivePath = join(cacheDir, key + '.' + file.ext)
+      try {
+        await mkdir(cacheDir, { recursive: true })
+        const downloadSignal = AbortSignal.timeout(180000)
+        let url = new URL(gameBanana + '/dl/' + file.id)
+        let downloaded = false
+        for (let hop = 0; hop < 6; hop++) {
+          if (!allowedDownload(url)) fail(502,'GameBanana returned an unsupported download host.')
+          const response = await fetcher(url, { redirect: 'manual', signal: downloadSignal })
+          if ([301,302,303,307,308].includes(response.status)) {
+            await response.body?.cancel()
+            const target = response.headers.get('location')
+            if (!target) break
+            url = new URL(target, url)
+          } else {
+            await saveStreamToFile(response, archivePath, maxArchiveBytes)
+            downloaded = true
+            break
+          }
+        }
+        if (!downloaded) fail(502,'GameBanana could not resolve the archive download.')
+
+        await rm(dir, { recursive: true, force: true })
+        let extracted
+        try {
+          extracted = await extractArchive(archivePath, dir, file.ext, { expandedLimit: maxExpandedBytes })
+        } catch (error) {
+          if (error.status) throw error
+          fail(422,'Could not unpack this archive. ' + error.message)
+        } finally {
+          await rm(archivePath, { force: true }).catch(() => {})
+        }
+        if (!extracted.length) fail(422,'This archive does not contain compatible voice pack files.')
+        const totalSize = extracted.reduce((sum, item) => sum + item.size, 0)
+        if (totalSize > cacheBytesLimit) fail(413,'This pack expands beyond the server cache limit.')
+        evictFor(totalSize)
+        const files = extracted.map(item => ({
+          name: item.name,
+          size: item.size,
+          type: fileMime(item.name),
+          path: item.path
+        }))
+        const now = Date.now()
+        const entry = {
+          key, modId, fileId: file.id, name: listing.name || file.name,
+          dir, size: totalSize, files, accessed: now, expires: now + cacheAge
+        }
+        packs.set(key, entry)
+        cacheBytes += totalSize
+        return entry
+      } catch (error) {
+        await rm(archivePath, { force: true }).catch(() => {})
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+        if (error.status) throw error
+        fail(502,'Could not download the GameBanana pack on the server. Try again shortly.')
+      } finally {
+        loading.delete(key)
+      }
+    })()
+
+    loading.set(key, job)
+    return manifestFor(await job)
+  }
+
+  async function openFile(key, indexText, rangeHeader) {
+    sweep()
+    if (!/^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(key) || !/^\d{1,4}$/.test(indexText)) {
+      fail(400,'Invalid pack file reference.')
+    }
+    const entry = packs.get(key)
+    const file = entry?.files[Number(indexText)]
+    if (!entry || !file) fail(404,'This pack is no longer cached on the server. Load it again.')
+    entry.accessed = Date.now()
+    entry.expires = entry.accessed + cacheAge
+    const info = await stat(file.path).catch(() => null)
+    if (!info) {
+      removePack(key)
+      fail(404,'This pack is no longer cached on the server. Load it again.')
+    }
+    const totalSize = info.size
+    const range = parseRange(rangeHeader, totalSize)
+    if (range?.invalid) {
+      throw Object.assign(new Error('Requested range is not satisfiable.'), { status: 416, totalSize })
+    }
+    if (range) {
+      return {
+        type: file.type,
+        size: range.end - range.start + 1,
+        totalSize,
+        range,
+        stream: createReadStream(file.path, { start: range.start, end: range.end })
+      }
+    }
+    return {
+      type: file.type,
+      size: totalSize,
+      totalSize,
+      range: null,
+      stream: createReadStream(file.path)
+    }
+  }
+
+  return { mods, profile, loadPack, openFile, sweep }
 }

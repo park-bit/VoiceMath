@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { studioServer } from '../server.js'
 import { pack, unpackFiles } from '../packs.js'
 import { profileId } from '../gamebanana.js'
@@ -11,19 +13,44 @@ test('GameBanana lookup accepts mod pages from the expected domain',()=>{
   assert.throws(()=>profileId('https://gamebanana.com/dl/12'),{status:400})
 })
 
-test('GameBanana import downloads approved files, unpacks them and reuses the cache without login',async()=>{
+test('GameBanana category browser lists Dub Mode mods, downloads on the server, and reuses the disk cache',async()=>{
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-test-'))
   const original=new Blob([await readFile(new URL('../line1.wav',import.meta.url))],{type:'audio/wav'})
   const archive=await pack({name:'Test scene',lines:[{start:0,duration:3,text:'Hello',original}]})
   let downloadRequests=0
   const fetcher=async url=>{
-    const path=new URL(url).pathname
-    switch(path){
+    const parsed=new URL(url)
+    switch(parsed.pathname){
+      case '/apiv11/Game/20674/Subfeed':
+        assert.equal(parsed.searchParams.get('_aCategoryRowIds[]'),'44064')
+        assert.equal(parsed.searchParams.get('_sName'),'test')
+        return Response.json({
+          _aMetadata:{_nRecordCount:1,_nPerpage:15,_bIsComplete:true},
+          _aRecords:[{
+            _idRow:12,_sName:'Test mod',
+            _aSubmitter:{_sName:'Creator'},
+            _aSubCategory:{_sName:'Songs'},
+            _aPreviewMedia:{_aImages:[{_sBaseUrl:'https://images.gamebanana.com/img/ss/mods',_sFile220:'220.jpg'}]}
+          }]
+        })
       case '/apiv11/Mod/12/ProfilePage':
-        return Response.json({_sName:'Test mod',_aFiles:[
-          {_idRow:34,_sFile:'test.zip',_nFilesize:archive.size},
-          {_idRow:35,_sFile:'other.zip',_nFilesize:archive.size},
-          {_idRow:36,_sFile:'other.7z',_nFilesize:archive.size}
-        ]})
+        return Response.json({
+          _sName:'Test mod',
+          _aGame:{_idRow:20674},
+          _aCategory:{_idRow:48401},
+          _aSuperCategory:{_idRow:44064},
+          _aFiles:[
+            {_idRow:34,_sFile:'test.zip',_nFilesize:archive.size},
+            {_idRow:36,_sFile:'other.7z',_nFilesize:archive.size}
+          ]
+        })
+      case '/apiv11/Mod/99/ProfilePage':
+        return Response.json({
+          _sName:'Wrong category',
+          _aGame:{_idRow:20674},
+          _aCategory:{_idRow:12345},
+          _aFiles:[{_idRow:50,_sFile:'wrong.zip',_nFilesize:archive.size}]
+        })
       case '/dl/34': return Response.redirect('https://files.gamebanana.com/mods/test.zip')
       case '/mods/test.zip':
         downloadRequests++
@@ -31,36 +58,101 @@ test('GameBanana import downloads approved files, unpacks them and reuses the ca
       default: assert.fail('Unexpected request '+url)
     }
   }
-  const server=studioServer({gameBananaOptions:{approved:'12:34',fetcher}})
+  const server=studioServer({gameBananaOptions:{fetcher,cacheDir}})
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
   try {
     const base='http://127.0.0.1:'+server.address().port+'/api/'
     const post=(path,body)=>fetch(base+path,{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
     })
-    const url='https://gamebanana.com/mods/12'
-    const profile=await (await post('gamebanana/profile',{url})).json()
-    assert.deepEqual(profile.files.map(file=>[file.id,file.approved]),[['34',true],['35',false]])
-    assert.equal((await post('gamebanana/import',{url,fileId:'35'})).status,403)
+
+    const listing=await (await fetch(base+'gamebanana/mods?page=1&sort=new&q=test')).json()
+    assert.equal(listing.categoryUrl,'https://gamebanana.com/mods/cats/44064')
+    assert.equal(listing.mods.length,1)
+    assert.equal(listing.mods[0].id,'12')
+    assert.equal(listing.mods[0].cached,false)
+
+    assert.equal((await post('gamebanana/load',{modId:'99'})).status,403)
+
     for(let count=0;count<2;count++){
-      const response=await post('gamebanana/import',{url,fileId:'34'})
+      const response=await post('gamebanana/load',{modId:'12'})
       assert.equal(response.status,200)
-      const payload=Buffer.from(await response.arrayBuffer())
-      const length=payload.readUInt32BE()
-      const header=JSON.parse(payload.subarray(4,4+length))
+      const manifest=await response.json()
       const files=Object.create(null)
-      let offset=4+length
-      for(const [name,size] of header.files){
-        files[name]=payload.subarray(offset,offset+size)
-        offset+=size
+      for(const file of manifest.files){
+        const part=await fetch(base+'gamebanana/file/'+manifest.key+'/'+file.index)
+        assert.equal(part.status,200)
+        files[file.name]=new Uint8Array(await part.arrayBuffer())
       }
-      assert.equal(offset,payload.length)
-      const scene=await unpackFiles(files,header.name)
+      const scene=await unpackFiles(files,manifest.name)
       assert.equal(scene.lines[0].text,'Hello')
       assert.equal(scene.lines[0].original.size,original.size)
     }
     assert.equal(downloadRequests,1)
+
+    const cachedListing=await (await fetch(base+'gamebanana/mods?page=1&sort=new&q=test')).json()
+    assert.equal(cachedListing.mods[0].cached,true)
+    assert.equal((await fetch(base+'gamebanana/file/bad-key/0')).status,400)
+
+    const loaded=await (await post('gamebanana/load',{modId:'12'})).json()
+    const target=base+'gamebanana/file/'+loaded.key+'/'+loaded.files[0].index
+    const head=await fetch(target,{method:'HEAD'})
+    assert.equal(head.status,200)
+    assert.equal(head.headers.get('accept-ranges'),'bytes')
+    const partial=await fetch(target,{headers:{Range:'bytes=0-15'}})
+    assert.equal(partial.status,206)
+    assert.equal((await partial.arrayBuffer()).byteLength,16)
+    assert.equal((await fetch(target,{headers:{Range:'bytes=999999999-'}})).status,416)
   } finally {
     await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
+  }
+})
+
+test('streaming ZIP extractor supports deflate and store entries and ignores unsafe paths',async()=>{
+  const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
+  const { writeFile } = await import('node:fs/promises')
+  const { extractArchive } = await import('../archive.js')
+  const dir=await mkdtemp(join(tmpdir(),'vm-zip-stream-'))
+  try {
+    const zipPath=join(dir,'sample.zip')
+    const outDir=join(dir,'out')
+    const data=zipSync({
+      'clip1.txt':strToU8('Alex: Hello from deflate!'.repeat(20)),
+      'clip2.wav':strToU8('RAW_AUDIO'),
+      '../escape.txt':strToU8('nope'),
+      '__MACOSX/._clip1.txt':strToU8('junk')
+    },{level:6})
+    await writeFile(zipPath,data)
+    const files=await extractArchive(zipPath,outDir,'zip',{expandedLimit:1024*1024})
+    assert.deepEqual(files.map(f=>f.name),['clip1.txt','clip2.wav'])
+    assert.equal(await readFile(files[0].path,'utf8'),'Alex: Hello from deflate!'.repeat(20))
+    assert.equal(await readFile(files[1].path,'utf8'),'RAW_AUDIO')
+  } finally {
+    await rm(dir,{recursive:true,force:true})
+  }
+})
+
+test('VOICEMATH_GAMEBANANA_FILES restricts downloads when configured',async()=>{
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-allow-'))
+  const fetcher=async()=>Response.json({
+    _sName:'Test mod',
+    _aGame:{_idRow:20674},
+    _aCategory:{_idRow:44064},
+    _aFiles:[{_idRow:34,_sFile:'test.zip',_nFilesize:100},{_idRow:35,_sFile:'other.zip',_nFilesize:100}]
+  })
+  const server=studioServer({gameBananaOptions:{approved:'12:34',fetcher,cacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    const post=(path,body)=>fetch(base+path,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    })
+    const profile=await (await post('gamebanana/profile',{modId:'12'})).json()
+    assert.deepEqual(profile.files.map(file=>[file.id,file.approved]),[['34',true],['35',false]])
+    assert.equal((await post('gamebanana/load',{modId:'12',fileId:'35'})).status,403)
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
   }
 })

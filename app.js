@@ -3,7 +3,7 @@ import {pack, unpack} from './packs.js'
 import {openMaker} from './maker.js'
 import {videoMix} from './video.js'
 import {collaboration} from './collab.js'
-import {gameBananaForm} from './gamebanana-client.js'
+import {gameBananaBrowser, gameBananaForm} from './gamebanana-client.js'
 
 const $ = id => document.getElementById(id)
 const icons = {
@@ -146,7 +146,7 @@ function update(){
  $('prev').disabled=position<=0
  $('next').disabled=position>=order.length-1
  $('record').disabled=!recording&&!online.canRecord(index)
- for(const id of ['upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
+ for(const id of ['browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
 }
 function draw(id,values){
  $(id).setAttribute('d',values.map((v,i)=>{
@@ -295,15 +295,26 @@ $('cast-filter').onchange=()=>setOrder(true)
 $('record').onclick=capture
 for(const mode of ['hear','take','preview'])$(mode).onclick=()=>play(mode).catch(error)
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('screen').requestFullscreen().catch(error)
+const serverMode=location.protocol!=='file:'
+function applyImportedPack(imported){
+ if(recording||online.active())throw new Error('Finish your current recording or room before importing.')
+ load(imported)
+ online.packChanged?.()
+}
+const gbBrowser=gameBananaBrowser(applyImportedPack)
+if(serverMode){
+ for(const id of ['browse-gb','library-gb'])$(id).hidden=false
+ $('browse-gb').onclick=()=>gbBrowser.open()
+ $('library-gb').onclick=()=>{closeLibrary();gbBrowser.open()}
+}
 function openImport(){
  modal('Import a pack ZIP','<div id="drop-pack">Drop a pack ZIP here<br><small>Stored only in this browser</small></div>')
  action('Choose pack ZIP',()=>$('file').click())
- if(location.protocol!=='file:'&&!online.active()){
+ if(serverMode&&!online.active()){
+  action('Browse GameBanana Dub Mode',()=>{$('modal').close();gbBrowser.open()})
   $('body').append(gameBananaForm(imported=>{
-   if(recording||online.active())throw new Error('Finish your current recording or room before importing.')
+   applyImportedPack(imported)
    $('modal').close()
-   load(imported)
-   online.packChanged?.()
   },$('modal')))
  }
  const drop=$('drop-pack')

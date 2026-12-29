@@ -1,16 +1,10 @@
 services:
   - type: web
     name: voicemath
-    runtime: node
+    runtime: docker
     plan: free
-    buildCommand: node build.js
-    startCommand: npm start
     healthCheckPath: /api/health
     envVars:
-      - key: NODE_VERSION
-        value: "24"
-      - key: VOICEMATH_HOST
-        value: "0.0.0.0"
       - key: VOICEMATH_HTTPS
         value: "1"
       - key: VOICEMATH_GAMEBANANA_FILES

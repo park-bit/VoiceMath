@@ -21,7 +21,7 @@
 </div>
 <aside id="library-drawer" hidden aria-labelledby="library-title">
 <div class="library-heading"><h2 id="library-title">Packs</h2><button id="library-close" aria-label="Close library">×</button></div>
-<div class="library-search"><input id="library-filter" type="search" aria-label="Filter by pack name" placeholder="Filter packs"><button id="library-upload" class="box">Upload</button></div>
+<div class="library-search"><input id="library-filter" type="search" aria-label="Filter by pack name" placeholder="Filter packs"><button id="library-gb" class="box" hidden>GameBanana</button><button id="library-upload" class="box">Upload</button></div>
 <div id="library-items"></div>
 </aside>
 <main>
@@ -48,6 +48,7 @@
 <small id="counter"></small><button id="full" aria-label="Fullscreen"><i data-i="full"></i></button>
 <div id="caption"></div>
 <div id="empty-screen"><small>No signal / No pack loaded</small>
+<button id="browse-gb" class="box" hidden>Browse GameBanana packs</button>
 <button id="upload" class="box">Import a pack ZIP</button>
 <button id="demo" class="text-link">Try the sample pack</button></div>
 </div>
@@ -85,6 +86,28 @@
 <button id="quick-recordings" class="box quick">Recordings</button>
 <button id="quick-packs" class="box quick">Packs</button>
 <dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
+<dialog id="gb-dialog" aria-labelledby="gb-title">
+<button id="gb-close" aria-label="Close">×</button>
+<h2 id="gb-title">GameBanana Dub Mode</h2>
+<p class="gb-sub">Connected to <a href="https://gamebanana.com/mods/cats/44064" target="_blank" rel="noopener">Dub Mode mods</a>. Packs download directly on the server.</p>
+<form id="gb-search">
+<input name="q" type="search" aria-label="Search GameBanana packs" placeholder="Search packs">
+<select name="sort" aria-label="Sort packs">
+<option value="new">Newest</option>
+<option value="default">Popular</option>
+<option value="updated">Updated</option>
+</select>
+<button class="box">Search</button>
+</form>
+<p id="gb-status" role="status"></p>
+<div id="gb-files" hidden></div>
+<div id="gb-grid"></div>
+<div id="gb-pages">
+<button id="gb-prev" type="button" class="box">Previous</button>
+<span id="gb-page-label"></span>
+<button id="gb-next" type="button" class="box">Next</button>
+</div>
+</dialog>
 <dialog id="online" aria-labelledby="online-title">
 <button id="online-close" aria-label="Close">×</button><h2 id="online-title">Multiplayer Mode</h2>
 <section id="rooms-view">

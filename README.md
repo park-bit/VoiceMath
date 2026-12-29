@@ -22,14 +22,14 @@ VoiceMath includes original sample artwork, synthetic speech generated with Micr
 
 The two-browser room test verifies creating and joining a room, choosing roles, readiness, start, recording permissions, take sharing, and returning to a solo session after the host closes the room.
 
-## Import from GameBanana
+## GameBanana Dub Mode
 
-Open **Import a pack ZIP**, and paste a GameBanana mod page URL. Select **Find ZIP files**, pick an enabled ZIP, then select **Open in studio**. VoiceMath fetches and unpacks the archive on the server. Your browser receives the extracted media for playback, recording, and local saving. Local ZIP uploads still work.
+Select **Browse GameBanana packs** (or **GameBanana** in the Packs drawer) to browse, search, and sort packs directly from [GameBanana Dub Mode](https://gamebanana.com/mods/cats/44064). Clicking a pack streams the archive directly to the VoiceMath server disk (no ZIP download required on your device), unpacks it entry by entry to keep memory usage low, and serves extracted files with HTTP `Range` support. Local ZIP uploads still work.
 
-Set `VOICEMATH_GAMEBANANA_FILES` on the server to a comma-separated list of specific `modId:fileId` pairs for packs you created or have permission to import and serve. The file picker shows the pair for unapproved files. A mod listing by itself does not grant rights to its audio or video. The importer handles ZIPs compatible with VoiceMath up to 64 MiB compressed and 96 MiB unpacked. The most recent pack is cached on the server for 15 minutes after its last import.
+By default the server accepts archives up to 512 MiB compressed and 512 MiB unpacked, keeping up to 768 MiB cached for 30 minutes (oldest entries are evicted first) so everyone in a multiplayer room shares the same server-side cache. Configure limits with `VOICEMATH_MAX_PACK_MB`, `VOICEMATH_MAX_EXPANDED_MB`, `VOICEMATH_CACHE_MB`, and `VOICEMATH_CACHE_DIR`. `.zip` works with no extra tools; `.rar` and `.7z` are enabled automatically when `bsdtar` (libarchive) or `7z` is installed (included in the `Dockerfile`). Optionally set `VOICEMATH_GAMEBANANA_FILES` to a comma-separated list of `modId:fileId` pairs to restrict server downloads to specific files.
 
-## Temporary hosting on Render
+## Hosting on Render
 
-The included `render.yaml` configures a free Node web service. Connect a Git repository containing the VoiceMath source through **New → Blueprint** and supply the approved GameBanana file pairs when prompted. Render sets the service port and provides an HTTPS URL. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+The included `render.yaml` and `Dockerfile` configure a free Docker web service on Node 24 with `libarchive-tools` and `7zip` installed for `.zip`, `.rar`, and `.7z` extraction. Connect the Git repository through **New → Blueprint**. Render sets the service port and provides an HTTPS URL. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
 
-Free web services spin down after 15 minutes without traffic. GameBanana’s server cache, active rooms, and shared takes will be lost when the service sleeps, restarts, or redeploys. Recordings saved in the browser remain available. Export multiplayer work before ending the session. Serving pack media uses the service’s outbound bandwidth. [Render free-tier limits](https://render.com/docs/free)
+Free web services spin down after 15 minutes without traffic. Cached GameBanana packs, active rooms, and shared takes will be lost when the service sleeps, restarts, or redeploys. Recordings saved in the browser remain available. Export multiplayer work before ending the session. For always-on hosting with larger disk and memory, run the same Docker image on a small VPS (or Oracle Cloud Always Free) with persistent storage. [Render free-tier limits](https://render.com/docs/free)

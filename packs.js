@@ -69,15 +69,49 @@ export function extractFiles(archive, limit = maxBytes + 4 * 1024 * 1024) {
   return unzipSync(archive, {
     filter({ name, originalSize, size }) {
       if (name.length > 512 || /(^|[/\\])(\.|__MACOSX)/.test(name)) return false;
-      if (!types.has(ext(name)) && !/\.(txt|json)$/i.test(name)) return false;
+      if (!types.has(ext(name)) && !/\.(txt|ini|json)$/i.test(name)) return false;
       if (++entries > 2048) throw new Error('This pack contains too many files.');
       bytes += Math.max(originalSize, size);
       if (bytes > limit) throw new Error('This pack expands beyond the import size limit.');
-      if (/\.(txt|json)$/i.test(name) && originalSize > 4 * 1024 * 1024)
+      if (/\.(txt|ini|json)$/i.test(name) && originalSize > 4 * 1024 * 1024)
         throw new Error('Oversized caption or manifest.');
       return true;
     }
   });
+}
+
+function parseCueMeta(raw) {
+  const text = raw.replace(/^\uFEFF/, '').trim();
+  if (!/^\[data\]\s*$/im.test(text)) return null;
+  const fields = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*([a-z_]+)\s*=\s*(.*)\s*$/i.exec(line);
+    if (!match) continue;
+    fields[match[1].toLowerCase()] = match[2].trim();
+  }
+  const parseValue = value => {
+    if (!value) return undefined;
+    try { return JSON.parse(value); } catch {}
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+      return value.slice(1, -1);
+    return value;
+  };
+  const captionValue = parseValue(fields.caption);
+  const imageValue = parseValue(fields.image);
+  const characters = parseValue(fields.dub_characters);
+  const timestamps = parseValue(fields.dub_timestamps);
+  const speaker = Array.isArray(characters) ? characters.filter(Boolean).map(String).join(', ') : '';
+  const start = Array.isArray(timestamps) && Number.isFinite(Number(timestamps[0])) && Number(timestamps[0]) >= 0
+    ? Number(timestamps[0]) : undefined;
+  let caption = typeof captionValue === 'string' ? captionValue.trim() : '';
+  if (speaker && caption.toLowerCase().startsWith('[' + speaker.toLowerCase() + ']'))
+    caption = caption.slice(speaker.length + 2).trim();
+  return {
+    speaker: speaker || undefined,
+    text: caption || undefined,
+    image: typeof imageValue === 'string' ? imageValue.trim() : undefined,
+    start
+  };
 }
 
 export async function unpackFiles(files, filename) {
@@ -117,14 +151,15 @@ export async function unpackFiles(files, filename) {
   // Loose packs use matching stems, with a unique basename fallback across folders.
   const audio = paths.filter(p => types.get(ext(p))?.startsWith('audio/'));
   const video = paths.find(p => types.get(ext(p))?.startsWith('video/'));
-  const bed = audio.find(p => /^(backing|bgm|background|instrumental|music)$/i.test(stem(base(p))));
-  const captions = paths.filter(p => ext(p) === 'txt');
-  const images = paths.filter(p => types.get(ext(p))?.startsWith('image/'));
+  const bed = audio.find(p => /^_?(backing|backing_track|bgm|background|instrumental|music)$/i.test(stem(base(p))));
+  const captions = paths.filter(p => (ext(p) === 'txt' || ext(p) === 'ini') && !/^_made by /i.test(base(p)));
+  const images = paths.filter(p => types.get(ext(p))?.startsWith('image/') && !/^_icon$/i.test(stem(base(p))));
   if (!audio.some(path => path !== bed))
     throw new Error('No voice clips found. Choose a ZIP with audio files.');
   const decoder = new OfflineAudioContext(1, 1, 44100);
   const lines = [];
   let start = 0;
+  let hasTimestamps = false;
   for (const path of audio) {
     if (path === bed) continue;
     const key = stem(path).toLowerCase();
@@ -132,15 +167,22 @@ export async function unpackFiles(files, filename) {
       const matches = candidates.filter(p => stem(base(p)).toLowerCase() === base(key));
       return matches.length === 1 ? matches[0] : matches.find(p => stem(p).toLowerCase() === key);
     }
-    const caption = match(captions);
-    const text = caption ? strFromU8(files[caption]).trim() : stem(base(path));
-    const label = text.match(/^([^:\r\n]{1,50}):\s*([\s\S]*)$/);
+    const captionPath = match(captions);
+    const rawCaption = captionPath ? strFromU8(files[captionPath]).trim() : '';
+    const meta = rawCaption ? parseCueMeta(rawCaption) : null;
+    const text = meta ? (meta.text ?? stem(base(path))) : (rawCaption || stem(base(path)));
+    const label = !meta ? text.match(/^([^:\r\n]{1,50}):\s*([\s\S]*)$/) : null;
+    const imagePath = (meta?.image && images.find(p => base(p).toLowerCase() === base(meta.image).toLowerCase()))
+      || match(images);
     const original = media(path, 'audio');
     const { duration } = await decoder.decodeAudioData(await original.arrayBuffer());
-    checkCue({ start, duration });
-    lines.push({ start, duration, original, image: media(match(images), 'image'),
-      speaker: label?.[1] || 'Voice', text: label?.[2] ?? text, volume: 1, offset: 0 });
-    start += duration;
+    const cueStart = meta?.start ?? start;
+    if (meta?.start !== undefined) hasTimestamps = true;
+    checkCue({ start: cueStart, duration });
+    lines.push({ start: cueStart, duration, original, image: media(imagePath, 'image'),
+      speaker: meta?.speaker || label?.[1] || 'Voice', text: label?.[2] ?? text, volume: 1, offset: 0 });
+    start = Math.max(start + duration, cueStart + duration);
   }
+  if (hasTimestamps) lines.sort((a, b) => a.start - b.start);
   return { name: fallback, lines, video: media(video, 'video'), backing: media(bed, 'audio') };
 }

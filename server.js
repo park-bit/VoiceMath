@@ -2,7 +2,6 @@ import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { gameBananaImporter, profileId } from './gamebanana.js'
 
@@ -34,7 +33,6 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
   const sessions = new Map()
   const rooms = new Map()
   const gameBanana = gameBananaImporter(gameBananaOptions)
-  let transfers=0
   const cleanup = setInterval(()=>{
     const now = Date.now()
     for (const [code,room] of rooms) if (room.expires<=now) rooms.delete(code)
@@ -87,27 +85,42 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
       return session.id
     }
     if (path==='/api/health' && req.method==='GET') return send({ok:true})
+    if (path==='/api/gamebanana/mods' && req.method==='GET') {
+      return send(await gameBanana.mods({
+        page: url.searchParams.get('page') || 1,
+        sort: url.searchParams.get('sort') || 'new',
+        query: url.searchParams.get('q') || ''
+      }))
+    }
     if (path==='/api/gamebanana/profile' && post) {
       const body=await json()
-      return send(await gameBanana.profile(profileId(body?.url)))
+      const modId=body?.modId ? String(body.modId) : profileId(body?.url)
+      return send(await gameBanana.profile(modId))
     }
-    if (path==='/api/gamebanana/import' && post) {
-      if (transfers>=1) fail(429,'The import server is busy. Try again shortly.')
-      transfers++
-      const controller=new AbortController()
-      res.once('close',()=>controller.abort())
-      try {
-        const body=await json()
-        if (typeof body?.fileId!=='string') fail(400,'Choose a ZIP from the file list.')
-        const entry=await gameBanana.importPack(profileId(body.url),body.fileId,controller.signal)
-        controller.signal.throwIfAborted()
-        res.setHeader('Content-Type','application/octet-stream')
-        res.setHeader('Content-Length',entry.chunks.reduce((total,chunk)=>total+chunk.byteLength,0))
-        await pipeline(Readable.from(entry.chunks),res,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])})
-        return
-      } finally {
-        transfers--
+    if (path==='/api/gamebanana/load' && post) {
+      const body=await json()
+      const modId=body?.modId ? String(body.modId) : profileId(body?.url)
+      return send(await gameBanana.loadPack(modId, body?.fileId))
+    }
+    if (path.startsWith('/api/gamebanana/file/') && (req.method==='GET' || req.method==='HEAD')) {
+      const parts=path.slice('/api/gamebanana/file/'.length).split('/')
+      if (parts.length!==2) fail(400,'Invalid pack file reference.')
+      const file=await gameBanana.openFile(parts[0],parts[1],req.headers.range)
+      res.setHeader('Content-Type',file.type)
+      res.setHeader('Accept-Ranges','bytes')
+      res.setHeader('Cache-Control','private, max-age=1800')
+      if (file.range) {
+        res.statusCode=206
+        res.setHeader('Content-Range',`bytes ${file.range.start}-${file.range.end}/${file.totalSize}`)
       }
+      res.setHeader('Content-Length',file.size)
+      if (req.method==='HEAD') {
+        file.stream?.destroy()
+        res.end()
+        return
+      }
+      await pipeline(file.stream,res)
+      return
     }
 
     const body = post && !path.endsWith('/take') ? await json() : null
@@ -210,6 +223,7 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
       if (res.headersSent) { res.destroy(); return }
       res.removeHeader('Content-Length')
       res.statusCode=error.status||500
+      if (error.status===416 && error.totalSize!==undefined) res.setHeader('Content-Range','bytes */'+error.totalSize)
       res.setHeader('Cache-Control','no-store')
       res.setHeader('Content-Type','application/json')
       if (!error.status) console.error(error)
