@@ -69,11 +69,26 @@ async function demo(){
  return {id:'demo',name:'Sunset Signal',lines}
 }
 const movie=$('movie')
+let videoOk=false
 function source(el,blob){
  if(el.src.startsWith('blob:'))URL.revokeObjectURL(el.src)
  el.removeAttribute('src')
  if(blob)el.src=URL.createObjectURL(blob)
  el.hidden=!blob
+}
+function showVisual(l){
+ if(!l)return
+ source($('scene'),videoOk?null:l.image||null)
+ if(!$('scene').src&&!videoOk){
+  $('scene').src='signal.svg'
+  $('scene').hidden=false
+ }
+}
+movie.onerror=()=>{
+ if(!videoOk)return
+ videoOk=false
+ source(movie,null)
+ if(project)showVisual(line())
 }
 function load(data){
  halt()
@@ -84,7 +99,8 @@ function load(data){
  $('empty-screen').hidden=true
  for(const id of ['order','counter','full'])$(id).hidden=false
  $('tag').hidden=data.id!=='demo'
- source(movie,data.video)
+ videoOk=Boolean(data.video&&movie.canPlayType(data.video.type))
+ source(movie,videoOk?data.video:null)
  const speakers=[...new Set(data.lines.map(item=>item.speaker||'Voice'))]
  $('cast-filter').replaceChildren(new Option('All characters',''),...speakers.map(name=>new Option(name,name)))
  populateCues()
@@ -164,11 +180,7 @@ function display(i){
  const l=line()
  $('counter').textContent='LINE '+pad(i+1)+' / '+pad(project.lines.length)
  $('caption').textContent=l.text
- source($('scene'),project.video?null:l.image||null)
- if(!$('scene').src&&!project.video){
-  $('scene').src='signal.svg'
-  $('scene').hidden=false
- }
+ showVisual(l)
  progress(0)
  update()
  shownTake=l.take
@@ -186,7 +198,7 @@ function select(i){
  if(recording||i<0||i>=project.lines.length)return
  halt()
  display(i)
- if(project.video)movie.currentTime=line().start
+ if(videoOk)movie.currentTime=line().start
 }
 function halt(){
  version++
@@ -200,7 +212,7 @@ function halt(){
  if(project){
   progress(0)
   $('caption').textContent=line().text
-  if(project.video)movie.currentTime=line().start
+  if(videoOk)movie.currentTime=line().start
  }
 }
 async function play(mode){
@@ -215,7 +227,7 @@ async function play(mode){
  playing={audio,mode}
  audio.onended=()=>{if(token===version)halt()}
  audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
- if(project.video){movie.currentTime=all?0:line().start;movie.play().catch(error)}
+ if(videoOk){movie.currentTime=all?0:line().start;movie.play().catch(error)}
  await audio.play()
  function tick(){
   if(token!==version)return
@@ -247,7 +259,7 @@ async function capture(){
    if(!start){
     start=performance.now()
     status('Recording…')
-    if(project.video)movie.play().catch(error)
+    if(videoOk)movie.play().catch(error)
     if($('hear-during').checked&&line().original){
      reference=new Audio(URL.createObjectURL(line().original))
      reference.play().catch(error)

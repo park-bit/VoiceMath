@@ -25,12 +25,19 @@ export async function videoMix(project, mix, fallback, report, signal) {
     source.connect(output)
     stream.addTrack(output.stream.getAudioTracks()[0])
     const images = new Map()
-    if (project.video) {
-      video.src = url(project.video)
-      await video.play()
-      video.pause()
-      video.currentTime = 0
-    } else {
+    let useVideo = Boolean(project.video && video.canPlayType(project.video.type))
+    if (useVideo) {
+      try {
+        video.src = url(project.video)
+        await video.play()
+        video.pause()
+        video.currentTime = 0
+      } catch {
+        useVideo = false
+        video.removeAttribute('src')
+      }
+    }
+    if (!useVideo) {
       for (const cue of project.lines) {
         signal.throwIfAborted()
         const key = cue.image || fallback
@@ -56,7 +63,7 @@ export async function videoMix(project, mix, fallback, report, signal) {
     function paint() {
       const t = audio.currentTime - start
       const cue = project.lines.findLast(l=>l.start<=t)
-      const media = project.video ? video : images.get((cue||project.lines[0]).image||fallback)
+      const media = useVideo ? video : images.get((cue||project.lines[0]).image||fallback)
       const w = media.videoWidth || media.naturalWidth
       const h = media.videoHeight || media.naturalHeight
       const scale = Math.min(1280/w,720/h)
@@ -76,7 +83,7 @@ export async function videoMix(project, mix, fallback, report, signal) {
       report(Math.min(100,Math.round(100*t/duration)))
       frame=requestAnimationFrame(paint)
     }
-    if (project.video) await video.play()
+    if (useVideo) await video.play()
     recorder.start()
     start=audio.currentTime
     source.start()
