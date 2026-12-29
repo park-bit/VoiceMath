@@ -6,7 +6,16 @@ const encodeSegment = segment =>
   encodeURIComponent(segment).replace(/[!'()*]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase())
 
 const sha256Hex = value => createHash('sha256').update(value).digest('hex')
+const emptyHash = sha256Hex('')
 const hmac = (key, value) => createHmac('sha256', key).update(value).digest()
+
+async function readErrorDetail(response) {
+  const text = await response.text().catch(() => '')
+  const code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1]
+  const message = /<Message>([^<]+)<\/Message>/.exec(text)?.[1]
+  if (code || message) return `${response.status} ${[code, message].filter(Boolean).join(': ')}`
+  return `${response.status}${text ? ' ' + text.slice(0, 120).replace(/\s+/g, ' ') : ''}`
+}
 
 function signingKey(secret, dateStamp, region, service) {
   const kDate = hmac('AWS4' + secret, dateStamp)
@@ -53,7 +62,10 @@ export function createR2Cache({
   publicUrl = process.env.R2_PUBLIC_URL || '',
   fetcher = fetch
 } = {}) {
-  const rawEndpoint = (endpoint || (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '')).trim().replace(/\/+$/, '')
+  bucket = bucket.trim().replace(/^\/+|\/+$/g, '')
+  accessKeyId = accessKeyId.trim()
+  secretAccessKey = secretAccessKey.trim()
+  const rawEndpoint = (endpoint || (accountId ? `https://${accountId.trim()}.r2.cloudflarestorage.com` : '')).trim().replace(/\/+$/, '')
   const baseEndpoint = rawEndpoint && !/^https?:\/\//i.test(rawEndpoint) ? 'https://' + rawEndpoint : rawEndpoint
   const rawPublic = publicUrl.trim().replace(/\/+$/, '')
   const normalizedPublic = rawPublic.startsWith('https://') ? rawPublic : ''
@@ -70,7 +82,7 @@ export function createR2Cache({
     knownMods.add(key.split('-')[0])
   }
 
-  function signRequest(method, objectPath, { query = new URLSearchParams(), extraHeaders = {}, payloadHash = 'UNSIGNED-PAYLOAD' } = {}) {
+  function signRequest(method, objectPath, { query = new URLSearchParams(), extraHeaders = {}, payloadHash = (method === 'GET' || method === 'HEAD') ? emptyHash : 'UNSIGNED-PAYLOAD' } = {}) {
     const url = new URL(baseEndpoint + objectPath)
     const queryString = canonicalQuery(query)
     if (queryString) url.search = queryString
@@ -125,7 +137,10 @@ export function createR2Cache({
         if (continuation) query.set('continuation-token', continuation)
         const { url, headers } = signRequest('GET', '/' + bucket, { query })
         const response = await fetcher(url, { headers, signal: AbortSignal.timeout(10000) })
-        if (!response.ok) return
+        if (!response.ok) {
+          console.error('R2 index scan failed:', await readErrorDetail(response), `(endpoint=${baseEndpoint}, region=${region}, bucket=${bucket})`)
+          return
+        }
         const xml = await response.text()
         for (const match of xml.matchAll(/<Key>packs\/([1-9]\d{0,9}-[1-9]\d{0,9})\/manifest\.json<\/Key>/g)) {
           markKnown(match[1])
@@ -145,7 +160,10 @@ export function createR2Cache({
     const { url, headers } = signRequest('GET', objectPath(`packs/${packKey}/manifest.json`))
     const response = await fetcher(url, { headers, signal: AbortSignal.timeout(10000) })
     if (response.status === 404) return null
-    if (!response.ok) throw Object.assign(new Error('Could not read pack cache from object storage.'), { status: 502 })
+    if (!response.ok) {
+      const detail = await readErrorDetail(response)
+      throw Object.assign(new Error(`Could not read pack cache from object storage (${detail}).`), { status: 502 })
+    }
     const manifest = await response.json()
     markKnown(packKey)
     if (normalizedPublic && Array.isArray(manifest.files)) {
@@ -170,8 +188,8 @@ export function createR2Cache({
       signal: AbortSignal.timeout(5 * 60 * 1000)
     })
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`R2 PUT ${key} failed (${response.status}): ${detail.slice(0, 160)}`)
+      const detail = await readErrorDetail(response)
+      throw new Error(`R2 PUT ${key} failed (${detail})`)
     }
   }
 
@@ -214,7 +232,8 @@ export function createR2Cache({
       throw Object.assign(new Error('Requested range is not satisfiable.'), { status: 416 })
     }
     if (!response.ok || !response.body) {
-      throw Object.assign(new Error('Could not read pack file from object storage.'), { status: 502 })
+      const detail = await readErrorDetail(response)
+      throw Object.assign(new Error(`Could not read pack file from object storage (${detail}).`), { status: 502 })
     }
     const size = Number(response.headers.get('content-length')) || 0
     const range = response.status === 206 ? parseContentRange(response.headers.get('content-range')) : null
