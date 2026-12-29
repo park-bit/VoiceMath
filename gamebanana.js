@@ -113,7 +113,8 @@ async function saveStreamToFile(response, targetPath, limit, onProgress) {
 }
 
 async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress) {
-  const chunkSize = 4 * MB
+  const chunkSize = 2 * MB
+  const stallMs = 12000
   const workers = Math.min(6, Math.ceil(totalBytes / chunkSize))
   const ranges = []
   for (let start = 0; start < totalBytes; start += chunkSize) {
@@ -135,12 +136,19 @@ async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress
   let cursor = 0
   async function fetchRange(range, index) {
     let lastError
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const controller = new AbortController()
+      let stallTimer
+      const resetStall = () => {
+        clearTimeout(stallTimer)
+        stallTimer = setTimeout(() => controller.abort(new Error('Chunk stalled.')), stallMs)
+      }
+      resetStall()
       try {
         inFlight.set(index, 0)
         const response = await fetcher(url, {
           headers: { Range: 'bytes=' + range.start + '-' + range.end },
-          signal: AbortSignal.timeout(90000)
+          signal: controller.signal
         })
         if (response.status !== 206 || !response.body) {
           await response.body?.cancel()
@@ -150,6 +158,7 @@ async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress
         let written = 0
         const checker = new Transform({
           transform(chunk, _encoding, callback) {
+            resetStall()
             written += chunk.byteLength
             if (written > expected) {
               callback(new Error('Unexpected chunk size from GameBanana.'))
@@ -160,7 +169,7 @@ async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress
             callback(null, chunk)
           }
         })
-        await pipeline(Readable.fromWeb(response.body), checker, createWriteStream(targetPath, { flags: 'r+', start: range.start }))
+        await pipeline(Readable.fromWeb(response.body), checker, createWriteStream(targetPath, { flags: 'r+', start: range.start }), { signal: controller.signal })
         if (written !== expected) throw new Error('Incomplete chunk from GameBanana.')
         inFlight.delete(index)
         completed += written
@@ -171,6 +180,8 @@ async function downloadParallel(url, targetPath, totalBytes, fetcher, onProgress
         report()
         if (error.noRange) throw error
         lastError = error
+      } finally {
+        clearTimeout(stallTimer)
       }
     }
     throw lastError || new Error('Could not download chunk from GameBanana.')

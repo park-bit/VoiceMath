@@ -228,8 +228,9 @@ export function gameBananaBrowser(onImport) {
       statStage.textContent = 'Downloading on server'
       statPct.textContent = info.totalBytes > 0 ? Math.round(pct) + '%' : 'Downloading'
       statBytes.textContent = formatSize(info.downloadedBytes) + (info.totalBytes > 0 ? ' / ' + formatSize(info.totalBytes) : '')
-      const eta = info.totalBytes > 0 ? formatEta(info.totalBytes - info.downloadedBytes, speed) : ''
-      statSpeed.textContent = formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
+      const stalled = Date.now() - (info.updatedAt || Date.now()) > 5000
+      const eta = !stalled && info.totalBytes > 0 ? formatEta(info.totalBytes - info.downloadedBytes, speed) : ''
+      statSpeed.textContent = stalled ? 'Waiting / retrying chunk…' : formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
       statSource.textContent = (info.source || 'gamebanana.com') + ' → Server'
       statFiles.textContent = '—'
       status.textContent = 'Downloading on server: ' + statBytes.textContent + (info.totalBytes > 0 ? ' (' + Math.round(pct) + '%)' : '')
