@@ -414,7 +414,8 @@ export function gameBananaBrowser(onImport) {
         return
       }
       filesBox.replaceChildren()
-      const maxMb = listing.maxArchiveMb || 512
+      const maxMb = listing.maxArchiveMb || 1024
+      const allUnsupported = listing.files.every(file => file.unsupportedFormat)
       const heading = document.createElement('p')
       heading.textContent = eligible.length
         ? 'Choose an archive from ' + listing.name + ':'
@@ -424,14 +425,20 @@ export function gameBananaBrowser(onImport) {
         const button = document.createElement('button')
         button.type = 'button'
         button.className = 'box'
-        const note = file.tooLarge ? ' (over ' + maxMb + ' MB limit)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
+        const note = file.unsupportedFormat
+          ? ' (.' + (file.ext || 'rar') + ' needs Docker/bsdtar on server)'
+          : file.tooLarge ? ' (over ' + maxMb + ' MB limit)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
         button.textContent = file.name + (file.size ? ' · ' + formatSize(file.size) : '') + note
-        button.disabled = !file.approved || file.tooLarge
+        button.disabled = !file.approved || file.tooLarge || file.unsupportedFormat
         button.onclick = () => openPack(mod.id, file.id, card, { modName: listing.name, fileName: file.name })
         filesBox.append(button)
       }
       filesBox.hidden = false
-      status.textContent = eligible.length ? 'Select a file above.' : listing.name + ' exceeds the ' + maxMb + ' MB server limit.'
+      status.textContent = eligible.length
+        ? 'Select a file above.'
+        : allUnsupported
+          ? listing.name + ' uses .' + (listing.files[0].ext || 'rar') + ' (redeploy Render with Docker to enable .rar/.7z).'
+          : listing.name + ' exceeds the ' + maxMb + ' MB server limit.'
     } catch (error) {
       if (!signal.aborted) status.textContent = error.message
     } finally {
@@ -554,10 +561,12 @@ export function gameBananaForm(onImport, dialog) {
       if (!found) {
         status.textContent = 'Checking GameBanana…'
         const listing = await post('profile', { url }, controller.signal)
-        const maxMb = listing.maxArchiveMb || 512
+        const maxMb = listing.maxArchiveMb || 1024
         select.replaceChildren()
         for (const file of listing.files) {
-          const unavailable = file.tooLarge ? ' — exceeds ' + maxMb + ' MB' : !file.approved ? ' — outside Dub Mode category' : ''
+          const unavailable = file.unsupportedFormat
+            ? ' — .' + (file.ext || 'rar') + ' needs Docker/bsdtar on server'
+            : file.tooLarge ? ' — exceeds ' + maxMb + ' MB' : !file.approved ? ' — outside Dub Mode category' : ''
           const option = new Option(file.name + (file.cached ? ' (on server)' : '') + unavailable, file.id)
           option.disabled = Boolean(unavailable)
           select.add(option)

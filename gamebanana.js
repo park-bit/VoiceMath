@@ -224,9 +224,9 @@ export function gameBananaImporter({
   approved = '',
   fetcher = fetch,
   cacheDir = process.env.VOICEMATH_CACHE_DIR || join(tmpdir(),'voicemath-gamebanana'),
-  maxArchiveBytes = parsePositiveMb(process.env.VOICEMATH_MAX_PACK_MB, 512 * MB),
-  maxExpandedBytes = parsePositiveMb(process.env.VOICEMATH_MAX_EXPANDED_MB, 512 * MB),
-  cacheBytesLimit = parsePositiveMb(process.env.VOICEMATH_CACHE_MB, 768 * MB),
+  maxArchiveBytes = parsePositiveMb(process.env.VOICEMATH_MAX_PACK_MB, 1024 * MB),
+  maxExpandedBytes = parsePositiveMb(process.env.VOICEMATH_MAX_EXPANDED_MB, 1280 * MB),
+  cacheBytesLimit = parsePositiveMb(process.env.VOICEMATH_CACHE_MB, 1536 * MB),
   r2 = createR2Cache()
 } = {}) {
   const allowed = new Set(approved.split(',').map(entry=>entry.trim()).filter(entry=>/^[1-9]\d{0,9}:[1-9]\d{0,9}$/.test(entry)))
@@ -358,12 +358,12 @@ export function gameBananaImporter({
         const ext = archiveExt(name)
         if (!idPattern.test(id) || !ext) return []
         const supported = ext === 'zip' || extraFormats
-        if (!supported) return []
         const size = Number(file._nFilesize)
         return [{
           id, name, ext,
           size: Number.isFinite(size)&&size>0?size:null,
-          approved: canImport(modId, id, inCategory),
+          approved: supported && canImport(modId, id, inCategory),
+          unsupportedFormat: !supported,
           tooLarge: size>maxArchiveBytes,
           cached: packs.has(modId+'-'+id) || r2.hasPack(modId+'-'+id)
         }]
@@ -453,6 +453,8 @@ export function gameBananaImporter({
       : listing.files.find(entry => entry.approved && !entry.tooLarge)
     if (!file) {
       if (!listing.files.length) fail(404,'This mod does not include a supported archive file.')
+      if (!fileId && listing.files.every(entry => entry.unsupportedFormat))
+        fail(415,'This pack uses .' + listing.files[0].ext + '. Deploy with the Dockerfile (bsdtar/7z) to enable .rar and .7z support.')
       if (!fileId && listing.files.every(entry => entry.tooLarge))
         fail(413,'This pack exceeds the ' + maxArchiveMb + ' MiB server download limit.')
       if (!fileId && listing.files.every(entry => !entry.approved))
@@ -460,6 +462,9 @@ export function gameBananaImporter({
           ? 'No archive on this mod is enabled on this server.'
           : 'Only packs from the GameBanana Dub Mode category can be loaded.')
       fail(404,'The selected archive is no longer listed on this mod.')
+    }
+    if (file.unsupportedFormat) {
+      fail(415,'This pack uses .' + file.ext + '. Deploy with the Dockerfile (bsdtar/7z) to enable .rar and .7z support.')
     }
     if (!file.approved) {
       fail(403, restricted
@@ -516,6 +521,7 @@ export function gameBananaImporter({
       const dir = join(cacheDir, key)
       const archivePath = join(cacheDir, key + '.' + file.ext)
       try {
+        evictFor(file.size || 0)
         await mkdir(cacheDir, { recursive: true })
         let url = new URL(gameBanana + '/dl/' + file.id)
         let downloaded = false
