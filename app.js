@@ -472,10 +472,29 @@ function populateCues(){
   $('lines').append(button)
  })
 }
+function navOrder(){
+ if(online.active()&&online.roles().length){
+  const roles=new Set(online.roles())
+  const mine=project.lines.map((item,i)=>({item,i,speaker:item.speaker||'Voice'})).filter(row=>roles.has(row.speaker))
+  if(mine.length)return mine
+ }
+ const filter=byCharacter?$('cast-filter').value:''
+ if(filter&&filter!=='__selected__')return cueOrder()
+ if(Array.isArray(project?.selectedCharacters)&&project.selectedCharacters.length){
+  const sel=new Set(project.selectedCharacters)
+  const mine=project.lines.map((item,i)=>({item,i,speaker:item.speaker||'Voice'})).filter(row=>sel.has(row.speaker))
+  if(mine.length)return mine
+ }
+ return cueOrder()
+}
 function step(delta){
- const order=cueOrder()
+ const order=navOrder()
  const position=order.findIndex(row=>row.i===index)
- if(order[position+delta])select(order[position+delta].i)
+ let target
+ if(position>=0)target=order[position+delta]
+ else if(delta>0)target=order.find(row=>row.i>index)
+ else if(delta<0)target=order.findLast(row=>row.i<index)
+ if(target)select(target.i)
 }
 function setOrder(character){
  if(!project)return
@@ -504,10 +523,10 @@ function update(){
  $('take').disabled=!line().take
  $('preview-start').hidden=!project||index===0
  $('clip-status').textContent=pad(index+1)+'/'+project.lines.length
- const order=cueOrder()
+ const order=navOrder()
  const position=order.findIndex(row=>row.i===index)
- $('prev').disabled=position<=0
- $('next').disabled=position>=order.length-1
+ $('prev').disabled=position>=0?position<=0:!order.some(row=>row.i<index)
+ $('next').disabled=position>=0?position>=order.length-1:!order.some(row=>row.i>index)
  $('record').disabled=!recording&&!online.canRecord(index)
  for(const id of ['nav-packs','switch-pack','browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
 }
