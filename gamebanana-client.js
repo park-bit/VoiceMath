@@ -341,7 +341,7 @@ function wait(ms, signal) {
   })
 }
 
-export function gameBananaBrowser(onImport) {
+export function gameBananaBrowser(onImport, { onVideoHint } = {}) {
   const pageEl = document.getElementById('packs-page')
   if (!pageEl) return { open: () => {}, close: () => {} }
   const navButton = document.getElementById('nav-packs')
@@ -742,11 +742,11 @@ export function gameBananaBrowser(onImport) {
       setSteps('download', [])
       setBar(0, true)
       statStage.textContent = 'Connecting to GameBanana'
-      statPct.textContent = '—'
-      statBytes.textContent = info.totalBytes ? '0 B / ' + formatSize(info.totalBytes) : '—'
-      statSpeed.textContent = '—'
+      statPct.textContent = '-'
+      statBytes.textContent = info.totalBytes ? '0 B / ' + formatSize(info.totalBytes) : '-'
+      statSpeed.textContent = '-'
       statSource.textContent = (info.source || 'gamebanana.com') + ' → Server'
-      statFiles.textContent = '—'
+      statFiles.textContent = '-'
       status.textContent = 'Connecting to GameBanana…'
     } else if (info.stage === 'downloading') {
       setSteps('download', [])
@@ -759,7 +759,7 @@ export function gameBananaBrowser(onImport) {
       const eta = !stalled && info.totalBytes > 0 ? formatEta(info.totalBytes - info.downloadedBytes, speed) : ''
       statSpeed.textContent = stalled ? 'Waiting / retrying chunk…' : formatSize(speed) + '/s' + (eta ? ' · ' + eta : '')
       statSource.textContent = (info.source || 'gamebanana.com') + ' → Server'
-      statFiles.textContent = '—'
+      statFiles.textContent = '-'
       status.textContent = 'Downloading on server: ' + statBytes.textContent + (info.totalBytes > 0 ? ' (' + Math.round(pct) + '%)' : '')
     } else if (info.stage === 'extracting') {
       setSteps('extract', ['download'])
@@ -903,6 +903,8 @@ export function gameBananaBrowser(onImport) {
       const manifest = await fetchManifestForPack(modId, fileId, { signal, onServerProgress: renderServerProgress })
       if (!manifest || signal.aborted) return
       progTitle.textContent = manifest.name
+      const hintType = manifest.index?.videoType || manifest.files?.find(f => f.type?.startsWith('video/'))?.type
+      if (hintType) onVideoHint?.(hintType)
       let selectedCharacters = Array.isArray(meta.characters) ? meta.characters : null
       if (selectedCharacters === null && meta.characters !== 'all' && manifest.index?.characters?.length > 1 && !meta.skipPicker) {
         selectedCharacters = await promptCharacters(manifest, signal)
@@ -963,6 +965,7 @@ export function gameBananaBrowser(onImport) {
           img.src = mod.thumbnail
           img.alt = ''
           img.loading = 'lazy'
+          img.decoding = 'async'
           card.append(img)
         } else {
           const placeholder = document.createElement('div')

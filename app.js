@@ -17,9 +17,12 @@ function startAmbient(defaultArt) {
   fallback.src = defaultArt
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
+  const packsPage = document.getElementById('packs-page')
   function currentScene() {
-    const detail = document.getElementById('gb-detail-img')
-    if (visible(detail) && detail.complete && detail.naturalWidth) return detail
+    if (packsPage && !packsPage.hidden) {
+      const detail = document.getElementById('gb-detail-img')
+      return visible(detail) && detail.complete && detail.naturalWidth ? detail : (fallback.complete && fallback.naturalWidth ? fallback : null)
+    }
     const movie = document.getElementById('movie')
     if (visible(movie) && movie.readyState >= 2) return movie
     const decoded = document.querySelector('ogvjs canvas')
@@ -38,11 +41,11 @@ function startAmbient(defaultArt) {
     const key = media.currentSrc || media.src || media
     if (key !== shown) { shown = key; settled = 0 }
     // A still image needs no more painting once its light has fully faded in.
-    if (!moving && settled > 40) return
+    if (!moving && settled > 18) return
     settled++
-    ctx.globalAlpha = calm.matches ? (settled === 1 ? 1 : 0.03) : 0.14
+    ctx.globalAlpha = calm.matches ? (settled === 1 ? 1 : 0.03) : 0.18
     ctx.drawImage(media, 0, 0, canvas.width, canvas.height)
-  }, 80)
+  }, 260)
 }
 
 function setLevel(level) {
@@ -203,6 +206,17 @@ function syncVideoToTime(v,targetTime){
   lastResync=now
  }
 }
+let ogvPrefetched=false
+function prefetchOgv(videoType){
+ if(location.protocol==='file:'||ogvPrefetched||videoType!=='video/ogg')return
+ ogvPrefetched=true
+ loadOgv().catch(()=>{})
+ for(const file of [
+  'vendor/ogv/ogv-demuxer-ogg-wasm.wasm',
+  'vendor/ogv/ogv-decoder-video-theora-wasm.wasm',
+  'vendor/ogv/ogv-decoder-audio-vorbis-wasm.wasm'
+ ]) fetch(file,{priority:'low'}).catch(()=>{})
+}
 function loadOgv(){
  if(globalThis.ogvjs)return Promise.resolve(globalThis.ogvjs)
  if(ogvLoaderPromise)return ogvLoaderPromise
@@ -247,21 +261,31 @@ async function mountOgv(data){
   player.style.display='none'
   player.addEventListener('loadeddata',()=>{
    if(project!==targetProject||ogvPlayer!==player)return
+   const reveal=()=>{
+    if(project!==targetProject||ogvPlayer!==player)return
+    player.style.display='block'
+    player.style.width='100%'
+    player.style.height='100%'
+    player.style.opacity='1'
+    source($('scene'),null)
+   }
    ogvReady=true
    player.style.display='block'
    player.style.width='100%'
    player.style.height='100%'
-   source($('scene'),null)
+   player.style.opacity='0'
    $('reload-video').hidden=true
    const kind=data.videoUrl?'Streaming':'Video ready'
    $('monitor-status').textContent=kind+' · '+player.videoWidth+'×'+player.videoHeight
    updateBufferBar()
    const target=getPlaybackTime?getPlaybackTime():line().start
    if(Math.abs((player.currentTime||0)-target)<0.12){
+    reveal()
     if(getPlaybackTime)Promise.resolve(player.play()).catch(()=>{})
     return
    }
    seekVideo(player,target,1200).then(()=>{
+    reveal()
     if(project===targetProject&&ogvPlayer===player&&getPlaybackTime){
      Promise.resolve(player.play()).catch(()=>{})
     }
@@ -825,7 +849,7 @@ function applyImportedPack(imported, opts={}){
  online.packChanged?.()
  if(openRoom&&serverMode)online.openCreate?.()
 }
-const gbBrowser=gameBananaBrowser(applyImportedPack)
+const gbBrowser=gameBananaBrowser(applyImportedPack, { onVideoHint: prefetchOgv })
 if(serverMode){
  for(const id of ['nav-packs','browse-gb','library-gb'])$(id).hidden=false
  $('nav-packs').onclick=()=>{pendingMultiplayer=false;gbBrowser.open()}

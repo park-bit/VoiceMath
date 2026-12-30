@@ -493,6 +493,7 @@ export function gameBananaImporter({
   const restricted = allowed.size > 0
   const packs = new Map()
   const listCache = new Map()
+  const profileCache = new Map()
   const loading = new Map()
   const uploading = new Set()
   const jobs = new Map()
@@ -519,6 +520,9 @@ export function gameBananaImporter({
     }
     for (const [key, entry] of listCache) {
       if (entry.expires <= now) listCache.delete(key)
+    }
+    for (const [key, entry] of profileCache) {
+      if (entry.expires <= now) profileCache.delete(key)
     }
     for (const [key, job] of jobs) {
       if ((job.stage === 'ready' || job.stage === 'error') && now - job.updatedAt > jobTtl) jobs.delete(key)
@@ -616,6 +620,14 @@ export function gameBananaImporter({
 
   async function profile(modId) {
     if (!idPattern.test(modId)) fail(400,'Invalid mod ID.')
+    sweep()
+    const hit = profileCache.get(modId)
+    if (hit) {
+      return {
+        ...hit.data,
+        files: hit.data.files.map(file => ({ ...file, cached: packs.has(modId + '-' + file.id) || r2.hasPack(modId + '-' + file.id) }))
+      }
+    }
     if (metadataActive>=4) fail(429,'GameBanana is busy. Try again in a moment.')
     metadataActive++
     try {
@@ -644,7 +656,7 @@ export function gameBananaImporter({
           cached: packs.has(modId+'-'+id) || r2.hasPack(modId+'-'+id)
         }]
       })
-      return {
+      const result = {
         modId,
         maxArchiveMb,
         formats: extraFormats ? ['zip', 'rar', '7z'] : ['zip'],
@@ -664,6 +676,9 @@ export function gameBananaImporter({
         inCategory,
         files
       }
+      if (profileCache.size >= 64) profileCache.delete(profileCache.keys().next().value)
+      profileCache.set(modId, { expires: Date.now() + listCacheAge, data: result })
+      return result
     } catch (error) {
       if(error.status) throw error
       fail(502,'Could not read the GameBanana mod. Try again shortly.')

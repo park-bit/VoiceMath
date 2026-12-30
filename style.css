@@ -1361,8 +1361,14 @@ kbd {
 }
 .gb-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.gb-stats > div {
+  min-width: 0;
+}
+.gb-stats dd {
+  overflow-wrap: anywhere;
 }
 #gb-prog-error {
   padding: 14px 18px;
@@ -1614,6 +1620,10 @@ kbd {
   #gb-detail,
   #gb-progress {
     padding: 14px;
+  }
+  .gb-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
   }
   .room-pack {
     align-items: flex-start;

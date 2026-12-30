@@ -1,13 +1,15 @@
 import { createServer } from 'node:http'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { pipeline } from 'node:stream/promises'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { gameBananaImporter, profileId } from './gamebanana.js'
 
 const day = 86400000
 const mediaTypes = new Set(['audio/webm','audio/ogg','audio/mp4','audio/wav'])
 const mime = { html:'text/html', js:'text/javascript', css:'text/css', wav:'audio/wav', svg:'image/svg+xml', wasm:'application/wasm' }
+const compressible = new Set(['html','js','css','svg','wasm'])
 const files = ['index.html','app.js','collab.js','audio.js','video.js','packs.js','gamebanana-client.js','maker.js','maker.css','style.css','signal.svg',
   'vendor/fflate/esm/browser.js',
   'vendor/ogv/ogv.js','vendor/ogv/ogv-worker-video.js','vendor/ogv/ogv-worker-audio.js',
@@ -15,7 +17,16 @@ const files = ['index.html','app.js','collab.js','audio.js','video.js','packs.js
   'vendor/ogv/ogv-decoder-video-theora-wasm.js','vendor/ogv/ogv-decoder-video-theora-wasm.wasm',
   'vendor/ogv/ogv-decoder-audio-vorbis-wasm.js','vendor/ogv/ogv-decoder-audio-vorbis-wasm.wasm',
   ...Array.from({length:6}, (_,i)=>'line'+(i+1)+'.wav')]
-const assets = new Map(files.map(file=>['/'+file, readFileSync(new URL(file,import.meta.url))]))
+const assets = new Map(files.map(file => {
+  const raw = readFileSync(new URL(file, import.meta.url))
+  const ext = file.split('.').pop()
+  const etag = '"' + createHash('sha256').update(raw).digest('hex').slice(0, 16) + '"'
+  const canCompress = compressible.has(ext)
+  const br = canCompress ? brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }) : null
+  const gz = canCompress ? gzipSync(raw, { level: 6 }) : null
+  const cacheControl = file.startsWith('vendor/') ? 'public, max-age=86400' : 'no-cache'
+  return ['/' + file, { raw, br, gz, etag, type: mime[ext], cacheControl, canCompress }]
+}))
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}) }
 
 async function read(req, limit) {
@@ -49,9 +60,28 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
   async function handle(req,res) {
     const url = new URL(req.url,'http://localhost')
     const path = (url.pathname==='/' || /^\/packs(?:\/[1-9]\d{0,9})?\/?$/.test(url.pathname)) ? '/index.html' : url.pathname
-    if (req.method==='GET' && assets.has(path)) {
-      res.setHeader('Content-Type',mime[path.split('.').pop()])
-      res.end(assets.get(path))
+    if ((req.method==='GET' || req.method==='HEAD') && assets.has(path)) {
+      const asset = assets.get(path)
+      res.setHeader('Content-Type', asset.type)
+      res.setHeader('ETag', asset.etag)
+      res.setHeader('Cache-Control', asset.cacheControl)
+      if (asset.canCompress) res.setHeader('Vary', 'Accept-Encoding')
+      if (req.headers['if-none-match'] === asset.etag) {
+        res.statusCode = 304
+        res.end()
+        return
+      }
+      const enc = req.headers['accept-encoding'] || ''
+      let body = asset.raw
+      if (asset.br && /\bbr\b/.test(enc) && asset.br.byteLength < asset.raw.byteLength) {
+        body = asset.br
+        res.setHeader('Content-Encoding', 'br')
+      } else if (asset.gz && /\bgzip\b/.test(enc) && asset.gz.byteLength < asset.raw.byteLength) {
+        body = asset.gz
+        res.setHeader('Content-Encoding', 'gzip')
+      }
+      res.setHeader('Content-Length', body.byteLength)
+      res.end(req.method === 'HEAD' ? undefined : body)
       return
     }
     if (!path.startsWith('/api/')) fail(404,'Page unavailable.')
