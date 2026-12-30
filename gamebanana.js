@@ -494,6 +494,8 @@ export function gameBananaImporter({
   const packs = new Map()
   const listCache = new Map()
   const profileCache = new Map()
+  const r2ManifestCache = new Map()
+  const r2ManifestTtl = 5 * 60 * 1000
   const loading = new Map()
   const uploading = new Set()
   const jobs = new Map()
@@ -523,6 +525,9 @@ export function gameBananaImporter({
     }
     for (const [key, entry] of profileCache) {
       if (entry.expires <= now) profileCache.delete(key)
+    }
+    for (const [key, entry] of r2ManifestCache) {
+      if (entry.expires <= now) r2ManifestCache.delete(key)
     }
     for (const [key, job] of jobs) {
       if ((job.stage === 'ready' || job.stage === 'error') && now - job.updatedAt > jobTtl) jobs.delete(key)
@@ -741,6 +746,18 @@ export function gameBananaImporter({
     fail(404,'No active download found for this pack.')
   }
 
+  async function fetchR2Manifest(key) {
+    if (!r2.enabled) return null
+    const hit = r2ManifestCache.get(key)
+    if (hit && hit.expires > Date.now()) return hit.data
+    const remote = await r2.getManifest(key)
+    if (remote) {
+      if (r2ManifestCache.size >= 64) r2ManifestCache.delete(r2ManifestCache.keys().next().value)
+      r2ManifestCache.set(key, { expires: Date.now() + r2ManifestTtl, data: remote })
+    }
+    return remote
+  }
+
   async function loadPack(modId, fileId, { asyncMode = false } = {}) {
     if (!idPattern.test(modId)) fail(400,'Invalid mod ID.')
     if (fileId !== undefined && fileId !== null && fileId !== '') {
@@ -748,6 +765,22 @@ export function gameBananaImporter({
       fileId = String(fileId)
     } else {
       fileId = ''
+    }
+
+    if (fileId && !restricted) {
+      const fastKey = modId + '-' + fileId
+      sweep()
+      const fastLocal = packs.get(fastKey)
+      if (fastLocal) {
+        fastLocal.accessed = Date.now()
+        fastLocal.expires = fastLocal.accessed + cacheAge
+        const manifest = manifestFor(fastLocal)
+        return asyncMode ? { key: fastKey, cached: true, stage: 'ready', manifest } : manifest
+      }
+      const fastRemote = r2ManifestCache.get(fastKey)
+      if (fastRemote && fastRemote.expires > Date.now()) {
+        return asyncMode ? { key: fastKey, cached: true, stage: 'ready', source: 'r2', manifest: fastRemote.data } : fastRemote.data
+      }
     }
 
     const listing = await profile(modId)
@@ -787,7 +820,7 @@ export function gameBananaImporter({
     }
     if (r2.enabled) {
       try {
-        const remote = await r2.getManifest(key)
+        const remote = await fetchR2Manifest(key)
         if (remote) {
           return asyncMode ? { key, cached: true, stage: 'ready', source: 'r2', manifest: remote } : remote
         }
@@ -1009,7 +1042,7 @@ export function gameBananaImporter({
       }
     }
     if (r2.enabled) {
-      const remote = await r2.getManifest(key).catch(() => null)
+      const remote = await fetchR2Manifest(key).catch(() => null)
       if (remote?.index) {
         return {
           key: remote.key || key,
@@ -1041,7 +1074,7 @@ export function gameBananaImporter({
     let fileList = entry?.files || null
     let fromR2 = false
     if (!fileList && r2.enabled) {
-      const remote = await r2.getManifest(key)
+      const remote = await fetchR2Manifest(key)
       if (remote?.files) {
         fileList = remote.files
         fromR2 = true

@@ -183,6 +183,8 @@ export async function prepareMix(ctx, lines, backing, { startOffset = 0, onProgr
   let startAt = null;
   let timer = null;
   let stopped = false;
+  let paused = false;
+  let pausedElapsed = 0;
   const sources = [];
   function schedule(buffer, offsetStart, length, volume, skip = 0) {
     if (length <= 0 || skip >= buffer.duration) return;
@@ -193,6 +195,10 @@ export async function prepareMix(ctx, lines, backing, { startOffset = 0, onProgr
     source.connect(gain).connect(ctx.destination);
     source.start(startAt + offsetStart, skip, length);
     sources.push(source);
+  }
+  function armEndTimer(waitSec) {
+    clearTimeout(timer);
+    timer = setTimeout(() => onEnd?.(), Math.max(0, Math.ceil((waitSec + 0.15) * 1000)));
   }
   return {
     duration,
@@ -217,14 +223,36 @@ export async function prepareMix(ctx, lines, backing, { startOffset = 0, onProgr
         const playLen = clipEnd - Math.max(clipStart, offsetFrom);
         schedule(audio, when, playLen, volume, Math.max(0, -offset) + trimFront);
       });
-      timer = setTimeout(() => onEnd?.(), Math.ceil((remaining + 0.15) * 1000));
+      armEndTimer(remaining);
     },
-    currentTime: () => startAt === null ? offsetFrom : offsetFrom + Math.max(0, ctx.currentTime - startAt),
+    async pause() {
+      if (stopped || paused || startAt === null) return;
+      paused = true;
+      pausedElapsed = Math.max(0, ctx.currentTime - startAt);
+      clearTimeout(timer);
+      await ctx.suspend().catch(() => {});
+    },
+    async resume() {
+      if (stopped || !paused) return;
+      await ctx.resume().catch(() => {});
+      if (stopped) return;
+      paused = false;
+      armEndTimer(remaining - pausedElapsed);
+    },
+    isPaused: () => paused,
+    currentTime: () => {
+      if (startAt === null) return offsetFrom;
+      return offsetFrom + (paused ? pausedElapsed : Math.max(0, ctx.currentTime - startAt));
+    },
     stop() {
       stopped = true;
       clearTimeout(timer);
       for (const source of sources) {
         try { source.stop(); } catch {}
+      }
+      if (paused) {
+        paused = false;
+        ctx.resume().catch(() => {});
       }
     }
   };

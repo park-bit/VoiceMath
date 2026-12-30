@@ -210,12 +210,19 @@ let ogvPrefetched=false
 function prefetchOgv(videoType){
  if(location.protocol==='file:'||ogvPrefetched||videoType!=='video/ogg')return
  ogvPrefetched=true
- loadOgv().catch(()=>{})
- for(const file of [
-  'vendor/ogv/ogv-demuxer-ogg-wasm.wasm',
-  'vendor/ogv/ogv-decoder-video-theora-wasm.wasm',
-  'vendor/ogv/ogv-decoder-audio-vorbis-wasm.wasm'
- ]) fetch(file,{priority:'low'}).catch(()=>{})
+ loadOgv().then(ogv=>{
+  const ver=ogv.OGVVersion?'?version='+encodeURIComponent(ogv.OGVVersion):''
+  for(const file of [
+   'vendor/ogv/ogv-demuxer-ogg-wasm.js',
+   'vendor/ogv/ogv-demuxer-ogg-wasm.wasm',
+   'vendor/ogv/ogv-worker-audio.js',
+   'vendor/ogv/ogv-decoder-audio-vorbis-wasm.js',
+   'vendor/ogv/ogv-decoder-audio-vorbis-wasm.wasm',
+   'vendor/ogv/ogv-worker-video.js',
+   'vendor/ogv/ogv-decoder-video-theora-wasm.js',
+   'vendor/ogv/ogv-decoder-video-theora-wasm.wasm'
+  ]) fetch(file+ver,{priority:'low'}).catch(()=>{})
+ }).catch(()=>{ogvPrefetched=false})
 }
 function loadOgv(){
  if(globalThis.ogvjs)return Promise.resolve(globalThis.ogvjs)
@@ -261,46 +268,55 @@ async function mountOgv(data){
   player.style.display='none'
   player.addEventListener('loadeddata',()=>{
    if(project!==targetProject||ogvPlayer!==player)return
+   let revealed=false
+   let priming=false
+   const label=()=>(data.videoUrl?'Streaming':'Video ready')+' · '+player.videoWidth+'×'+player.videoHeight
    const reveal=()=>{
-    if(project!==targetProject||ogvPlayer!==player)return
+    if(revealed||project!==targetProject||ogvPlayer!==player)return
+    revealed=true
     player.style.display='block'
     player.style.width='100%'
     player.style.height='100%'
     player.style.opacity='1'
     source($('scene'),null)
+    $('monitor-status').textContent=label()
    }
+   const onFirstFrame=()=>{
+    if(project!==targetProject||ogvPlayer!==player)return
+    if(priming&&!getPlaybackTime)player.pause()
+    priming=false
+    reveal()
+   }
+   player.addEventListener('framecallback',onFirstFrame,{once:true})
+   player.addEventListener('playing',()=>{
+    if(project!==targetProject||ogvPlayer!==player)return
+    if(revealed)$('monitor-status').textContent=label()
+    else setTimeout(()=>{if(!revealed)onFirstFrame()},120)
+   })
    ogvReady=true
    player.style.display='block'
    player.style.width='100%'
    player.style.height='100%'
    player.style.opacity='0'
    $('reload-video').hidden=true
-   const kind=data.videoUrl?'Streaming':'Video ready'
-   $('monitor-status').textContent=kind+' · '+player.videoWidth+'×'+player.videoHeight
    updateBufferBar()
    const target=getPlaybackTime?getPlaybackTime():line().start
+   const startPrime=()=>{
+    if(project!==targetProject||ogvPlayer!==player||revealed)return
+    priming=!getPlaybackTime
+    Promise.resolve(player.play()).catch(()=>{reveal()})
+   }
    if(Math.abs((player.currentTime||0)-target)<0.12){
-    reveal()
-    if(getPlaybackTime)Promise.resolve(player.play()).catch(()=>{})
+    startPrime()
     return
    }
-   seekVideo(player,target,1200).then(()=>{
-    reveal()
-    if(project===targetProject&&ogvPlayer===player&&getPlaybackTime){
-     Promise.resolve(player.play()).catch(()=>{})
-    }
-   })
+   seekVideo(player,target,1200).then(startPrime)
   })
   player.addEventListener('progress',()=>{
    if(project===targetProject&&ogvPlayer===player)updateBufferBar()
   })
   player.addEventListener('waiting',()=>{
    if(project===targetProject&&ogvPlayer===player&&ogvReady)$('monitor-status').textContent='Buffering video…'
-  })
-  player.addEventListener('playing',()=>{
-   if(project===targetProject&&ogvPlayer===player&&ogvReady){
-    $('monitor-status').textContent=(data.videoUrl?'Streaming':'Video ready')+' · '+player.videoWidth+'×'+player.videoHeight
-   }
   })
   player.addEventListener('error',()=>{
    if(project!==targetProject||ogvPlayer!==player)return
@@ -578,7 +594,7 @@ function update(){
   b.lastChild.textContent=project.lines[i].take?'✓':''
  })
  $('take').disabled=!line().take
- $('preview-start').hidden=!project||index===0
+ $('preview-start').hidden=!project||index===0||Boolean(playing)
  $('clip-status').textContent=pad(index+1)+'/'+project.lines.length
  const order=navOrder()
  const position=order.findIndex(row=>row.i===index)
@@ -625,6 +641,24 @@ function select(i){
  const v=activeVideo()
  if(v)v.currentTime=line().start
 }
+const pauseIcon='<rect x="14" y="3" width="5" height="18" rx="1"></rect><rect x="5" y="3" width="5" height="18" rx="1"></rect>'
+const playIcon='<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path>'
+function setPauseUi(visible, paused=false){
+ const btn=$('pause')
+ if(!btn)return
+ btn.hidden=!visible
+ btn.setAttribute('aria-pressed',String(paused))
+ btn.querySelector('span').textContent=paused?'Resume':'Pause'
+ btn.querySelector('svg').innerHTML=paused?playIcon:pauseIcon
+}
+async function togglePause(){
+ if(!playing?.pause||!playing?.resume)return
+ if(playing.paused){
+  await playing.resume()
+ }else{
+  await playing.pause()
+ }
+}
 function setPreviewLabel(label){
  $('preview').lastChild.textContent=label
 }
@@ -641,6 +675,7 @@ function halt(){
   playing.stop()
   playing=null
  }
+ setPauseUi(false,false)
  setPreviewLabel('Watch dub')
  lastClockText=''
  lastCaptionText=''
@@ -650,6 +685,7 @@ function halt(){
   $('caption').textContent=line().text
   const current=activeVideo()
   if(current)current.currentTime=line().start
+  $('preview-start').hidden=index===0
  }
 }
 async function play(mode, fromStart = false){
@@ -667,12 +703,48 @@ async function play(mode, fromStart = false){
   const controller=new AbortController()
   const ctx=getAudioCtx()
   ctx.resume().catch(()=>{})
+  let mixHandle
+  const runTick=()=>{
+   if(token!==version||project!==currentProject||playing?.paused)return
+   const t=mixHandle.currentTime()
+   const i=lines.findLastIndex(l=>l.start<=t)
+   if(i>=0&&i!==index)display(i)
+   const cap=i>=0&&t<lines[i].start+lines[i].duration?lines[i].text:''
+   if(cap!==lastCaptionText){lastCaptionText=cap;$('caption').textContent=cap}
+   progress(i>=0?Math.max(0,t-lines[i].start):0)
+   updateTimeline(t)
+   syncVideoToTime(activeVideo(),t)
+   frame=requestAnimationFrame(runTick)
+  }
   playing={
    mode,
+   paused:false,
+   pause:async()=>{
+    if(!mixHandle||playing.paused)return
+    playing.paused=true
+    cancelAnimationFrame(frame)
+    await mixHandle.pause()
+    const v=activeVideo()
+    if(v)v.pause()
+    setPauseUi(true,true)
+    status('Paused.')
+   },
+   resume:async()=>{
+    if(!mixHandle||!playing.paused)return
+    playing.paused=false
+    await mixHandle.resume()
+    if(token!==version||project!==currentProject)return
+    const v=activeVideo()
+    if(v)Promise.resolve(v.play()).catch(()=>{})
+    setPauseUi(true,false)
+    status('Playing dub…')
+    lastResync=performance.now()
+    runTick()
+   },
    stop:()=>{controller.abort();mixHandle?.stop()}
   }
-  let mixHandle
   setPreviewLabel('Stop dub')
+  $('preview-start').hidden=true
   status('Preparing dub…')
   try{
    const activeTargets=lines.filter(l=>l.start+l.duration>startOffset)
@@ -702,20 +774,9 @@ async function play(mode, fromStart = false){
    if(token!==version||project!==currentProject){mixHandle.stop();return}
    const currentV=activeVideo()
    if(currentV)Promise.resolve(currentV.play()).catch(()=>{})
+   setPauseUi(true,false)
    status('Playing dub from line '+(startIndex+1)+'…')
-   function tick(){
-    if(token!==version||project!==currentProject)return
-    const t=mixHandle.currentTime()
-    const i=lines.findLastIndex(l=>l.start<=t)
-    if(i>=0&&i!==index)display(i)
-    const cap=i>=0&&t<lines[i].start+lines[i].duration?lines[i].text:''
-    if(cap!==lastCaptionText){lastCaptionText=cap;$('caption').textContent=cap}
-    progress(i>=0?Math.max(0,t-lines[i].start):0)
-    updateTimeline(t)
-    syncVideoToTime(activeVideo(),t)
-    frame=requestAnimationFrame(tick)
-   }
-   tick()
+   runTick()
   }catch(e){
    if(token===version&&project===currentProject){halt();error(e)}
   }
@@ -736,10 +797,45 @@ async function play(mode, fromStart = false){
  }
  if(!blob)return
  const audio=new Audio(URL.createObjectURL(blob))
- playing={mode,stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}}
+ const cueStart=line().start
+ const runClipTick=()=>{
+  if(token!==version||playing?.paused)return
+  const t=cueStart+audio.currentTime
+  progress(audio.currentTime)
+  updateTimeline(t)
+  syncVideoToTime(activeVideo(),t)
+  frame=requestAnimationFrame(runClipTick)
+ }
+ playing={
+  mode,
+  paused:false,
+  pause:async()=>{
+   if(playing.paused)return
+   playing.paused=true
+   cancelAnimationFrame(frame)
+   audio.pause()
+   const v=activeVideo()
+   if(v)v.pause()
+   setPauseUi(true,true)
+   status('Paused.')
+  },
+  resume:async()=>{
+   if(!playing.paused)return
+   playing.paused=false
+   const v=activeVideo()
+   const p=audio.play()
+   if(v)Promise.resolve(v.play()).catch(()=>{})
+   await p
+   if(token!==version)return
+   setPauseUi(true,false)
+   status('')
+   lastResync=performance.now()
+   runClipTick()
+  },
+  stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}
+ }
  audio.onended=()=>{if(token===version)halt()}
  audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
- const cueStart=line().start
  const v=activeVideo()
  if(v){
   status('Syncing video…')
@@ -749,18 +845,11 @@ async function play(mode, fromStart = false){
  getPlaybackTime=()=>cueStart+audio.currentTime
  lastResync=performance.now()
  status('')
+ setPauseUi(true,false)
  const playPromise=audio.play()
  if(v)Promise.resolve(v.play()).catch(()=>{})
  await playPromise
- function tick(){
-  if(token!==version)return
-  const t=cueStart+audio.currentTime
-  progress(audio.currentTime)
-  updateTimeline(t)
-  syncVideoToTime(activeVideo(),t)
-  frame=requestAnimationFrame(tick)
- }
- tick()
+ runClipTick()
 }
 async function capture(){
  if(recording){stop();return}
@@ -837,6 +926,7 @@ $('cast-order').onclick=()=>setOrder(true)
 $('cast-filter').onchange=()=>setOrder(true)
 $('record').onclick=capture
 for(const mode of ['hear','take','preview'])$(mode).onclick=()=>play(mode).catch(error)
+$('pause').onclick=()=>togglePause().catch(error)
 $('preview-start').onclick=()=>play('preview',true).catch(error)
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('screen').requestFullscreen().catch(error)
 const serverMode=location.protocol!=='file:'
