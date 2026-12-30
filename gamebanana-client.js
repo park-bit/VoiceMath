@@ -244,6 +244,7 @@ async function loadFromManifest(manifest, onProgress, signal, { characters = nul
       id: 'gb-' + manifest.key,
       packKey: manifest.key,
       name: manifest.name,
+      selectedCharacters: chosen ? [...chosen] : null,
       lines,
       backing: blobFor(idxData.backingIndex, 'audio/mpeg'),
       videoUrl: idxData.videoIndex !== null && idxData.videoIndex !== undefined ? fileEndpoint(manifest, idxData.videoIndex) : undefined,
@@ -594,6 +595,7 @@ export function gameBananaBrowser(onImport) {
           action.className = 'box'
           let chosenChars = null
           let inlinePickerReady = false
+          let hostBtn = null
           const actionsWrap = document.createElement('div')
           actionsWrap.className = 'gb-file-actions'
           if (file.unsupportedFormat) {
@@ -616,7 +618,7 @@ export function gameBananaBrowser(onImport) {
               characters: chosenChars,
               skipPicker: inlinePickerReady
             })
-            const hostBtn = document.createElement('button')
+            hostBtn = document.createElement('button')
             hostBtn.type = 'button'
             hostBtn.className = 'box gb-host-btn'
             hostBtn.textContent = 'Create room'
@@ -667,9 +669,14 @@ export function gameBananaBrowser(onImport) {
                     const { lines, bytes } = buildCharSummary(idx.characters, selected, idx.backingSize)
                     const allSelected = selected.size === idx.characters.length
                     chosenChars = allSelected ? null : [...selected]
+                    const empty = selected.size === 0
+                    action.disabled = empty
+                    if (hostBtn) hostBtn.disabled = empty
                     const backingNote = idx.backingSize ? ' (incl. ' + formatSize(idx.backingSize) + ' backing)' : ''
-                    sumEl.textContent = lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
-                    action.textContent = 'Open in studio (' + formatSize(bytes) + ')'
+                    sumEl.textContent = empty
+                      ? 'Select at least 1 character'
+                      : lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
+                    action.textContent = empty ? 'Select a character' : 'Open in studio (' + formatSize(bytes) + ')'
                   }
                   allBtn.onclick = () => {
                     for (const ch of idx.characters) selected.add(ch.name)
@@ -826,9 +833,13 @@ export function gameBananaBrowser(onImport) {
       const selected = new Set(characters.map(c => c.name))
       const updateSummary = () => {
         const { lines, bytes } = buildCharSummary(characters, selected, backingSize)
+        const empty = selected.size === 0
+        charLoad.disabled = empty
         const backingNote = backingSize ? ' (incl. ' + formatSize(backingSize) + ' backing)' : ''
-        charSummary.textContent = lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
-        charLoad.textContent = 'Load in studio (' + formatSize(bytes) + ')'
+        charSummary.textContent = empty
+          ? 'Select at least 1 character'
+          : lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
+        charLoad.textContent = empty ? 'Select a character' : 'Load in studio (' + formatSize(bytes) + ')'
       }
       renderCharCheckboxes(charList, characters, selected, updateSummary)
       updateSummary()

@@ -398,6 +398,38 @@ function attachVideo(data){
   $('monitor-status').textContent='Scene images (unsupported video format)'
  }
 }
+let filteredRoomStarted=false
+function activeSelectionSet(){
+ const roomRoles=online.active()?online.roles():[]
+ if(roomRoles.length)return new Set(roomRoles)
+ if(Array.isArray(project?.selectedCharacters)&&project.selectedCharacters.length)return new Set(project.selectedCharacters)
+ return null
+}
+function applyCastOptions(autoFilter=false){
+ if(!project)return
+ const speakers=[...new Set(project.lines.map(item=>item.speaker||'Voice'))]
+ const sel=activeSelectionSet()
+ const validSel=sel?[...sel].filter(name=>speakers.includes(name)):[]
+ const useSubset=validSel.length>0&&validSel.length<speakers.length
+ const options=[new Option('All characters','')]
+ if(useSubset&&validSel.length>1)options.push(new Option('My characters ('+validSel.length+')','__selected__'))
+ options.push(...speakers.map(name=>new Option(name,name)))
+ $('cast-filter').replaceChildren(...options)
+ if(autoFilter&&useSubset){
+  byCharacter=true
+  $('cast-filter').value=validSel.length===1?validSel[0]:'__selected__'
+ }else if(autoFilter){
+  byCharacter=false
+  $('cast-filter').value=''
+ }
+ $('cast-filter').hidden=!byCharacter
+ $('video-order').setAttribute('aria-pressed',!byCharacter)
+ $('cast-order').setAttribute('aria-pressed',byCharacter)
+ populateCues()
+ const order=cueOrder()
+ if(order.length&&!order.some(row=>row.i===index))select(order[0].i)
+ else update()
+}
 function load(data){
  halt()
  project=data
@@ -408,19 +440,23 @@ function load(data){
  $('empty-screen').hidden=true
  for(const id of ['order','counter','full','timeline'])$(id).hidden=false
  $('tag').hidden=data.id!=='demo'
- const speakers=[...new Set(data.lines.map(item=>item.speaker||'Voice'))]
- $('cast-filter').replaceChildren(new Option('All characters',''),...speakers.map(name=>new Option(name,name)))
- populateCues()
  renderTimelineCues()
  attachVideo(data)
- select(0)
+ index=0
+ applyCastOptions(true)
+ const first=cueOrder()[0]?.i??0
+ select(first)
  save()
 }
 function cueOrder(){
  const rows=project.lines.map((item,i)=>({item,i,speaker:item.speaker||'Voice'}))
- if(byCharacter)rows.sort((a,b)=>a.speaker.localeCompare(b.speaker))
- const speaker=byCharacter&&$('cast-filter').value
- return speaker?rows.filter(row=>row.speaker===speaker):rows
+ const filter=byCharacter?$('cast-filter').value:''
+ if(filter==='__selected__'){
+  const sel=activeSelectionSet()
+  return sel?rows.filter(row=>sel.has(row.speaker)):rows
+ }
+ if(byCharacter)rows.sort((a,b)=>a.speaker.localeCompare(b.speaker)||a.i-b.i)
+ return filter?rows.filter(row=>row.speaker===filter):rows
 }
 function populateCues(){
  $('lines').replaceChildren()
@@ -448,7 +484,8 @@ function setOrder(character){
  $('video-order').setAttribute('aria-pressed',!character)
  $('cast-order').setAttribute('aria-pressed',character)
  populateCues()
- if(!cueOrder().some(row=>row.i===index))select(cueOrder()[0].i)
+ const order=cueOrder()
+ if(order.length&&!order.some(row=>row.i===index))select(order[0].i)
  else update()
 }
 function update(){
@@ -938,6 +975,11 @@ const online=collaboration({
  leave:()=>{if(soloProject){load(soloProject);soloProject=null}},
  sync:()=>{
   if(!project||recording)return
+  if(!online.active())filteredRoomStarted=false
+  else if(online.started()&&!filteredRoomStarted){
+   filteredRoomStarted=true
+   applyCastOptions(true)
+  }
   update()
   const take=line().take
   if(take===shownTake)return

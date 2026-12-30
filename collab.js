@@ -298,6 +298,8 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     openCreate(){ showRoomMode(false); show() },
     canRecord:index=>!pending && (!room || room.started && owns(index)),
     active:()=>Boolean(room),
+    started:()=>Boolean(room?.started),
+    roles:()=>room ? (room.players.find(p=>p.id===room.you)?.roles || []) : [],
     owns,
     async share(index, blob) {
       const next=await request('take?'+new URLSearchParams({code:room.code,cue:index}),blob)
