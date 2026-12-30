@@ -62,12 +62,11 @@ export async function record(seconds, settings = {}, onLevel) {
 }
 
 const RATE = 44100;
+const bufferCache = new WeakMap();
+const peaksCache = new WeakMap();
 
-export async function peaks(blob) {
+function computePeaks(audio) {
   const values = Array(180).fill(0);
-  if (!blob) return values;
-  const decoder = new OfflineAudioContext(1, 1, RATE);
-  const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
   let max = 0;
   for (let c = 0; c < audio.numberOfChannels; c++) {
     const samples = audio.getChannelData(c);
@@ -81,7 +80,36 @@ export async function peaks(blob) {
   return max ? values.map(value => value / max) : values;
 }
 
-async function decodeBatch(ctx, items, onProgress, signal) {
+function decodeCached(ctx, blob) {
+  let pending = bufferCache.get(blob);
+  if (!pending) {
+    pending = blob.arrayBuffer().then(bytes => ctx.decodeAudioData(bytes)).catch(err => {
+      bufferCache.delete(blob);
+      throw err;
+    });
+    bufferCache.set(blob, pending);
+  }
+  return pending;
+}
+
+export async function peaks(blob, ctx) {
+  if (!blob) return Array(180).fill(0);
+  const cached = peaksCache.get(blob);
+  if (cached) return cached;
+  const promise = (async () => {
+    const audio = ctx
+      ? await decodeCached(ctx, blob)
+      : await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await blob.arrayBuffer());
+    return computePeaks(audio);
+  })().catch(err => {
+    peaksCache.delete(blob);
+    throw err;
+  });
+  peaksCache.set(blob, promise);
+  return promise;
+}
+
+async function decodeBatch(ctx, items, onProgress, signal, useCache = false) {
   const results = new Array(items.length);
   let cursor = 0;
   let done = 0;
@@ -92,7 +120,9 @@ async function decodeBatch(ctx, items, onProgress, signal) {
       const clip = items[i];
       if (clip) {
         try {
-          results[i] = await ctx.decodeAudioData(await clip.arrayBuffer());
+          results[i] = useCache
+            ? await decodeCached(ctx, clip)
+            : await ctx.decodeAudioData(await clip.arrayBuffer());
         } catch (err) {
           console.warn('Skipping undecodable clip at index ' + i + ':', err.message);
           results[i] = null;
@@ -138,13 +168,13 @@ export async function render(lines, backing) {
 }
 
 export async function prepareMix(ctx, lines, backing, { startOffset = 0, onProgress, onEnd, signal } = {}) {
-  const bed = backing ? await ctx.decodeAudioData(await backing.arrayBuffer()) : null;
+  const bed = backing ? await decodeCached(ctx, backing) : null;
   signal?.throwIfAborted();
   const offsetFrom = Math.max(0, startOffset);
   const activeLines = lines.map((line, i) => ({ line, i }))
     .filter(({ line }) => line.start + line.duration > offsetFrom);
   const clips = activeLines.map(({ line }) => (line.volume ?? 1) ? (line.take || line.original) : null);
-  const buffers = await decodeBatch(ctx, clips, onProgress, signal);
+  const buffers = await decodeBatch(ctx, clips, onProgress, signal, true);
   signal?.throwIfAborted();
   const duration = lines.reduce((end, line) =>
     Math.max(end, line.start + line.duration), bed?.duration || 0);
@@ -196,7 +226,6 @@ export async function prepareMix(ctx, lines, backing, { startOffset = 0, onProgr
       for (const source of sources) {
         try { source.stop(); } catch {}
       }
-      ctx.close().catch(() => {});
     }
   };
 }
