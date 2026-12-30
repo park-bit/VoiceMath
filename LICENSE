@@ -1,0 +1,23 @@
+VoiceMath Source-Available License
+Copyright (c) 2026 park-bit. All Rights Reserved.
+
+This repository is made public for viewing and reference only.
+
+Permission is NOT granted to any person or entity to:
+- Copy, reproduce, or distribute this software or its original assets, in whole or in part.
+- Modify, adapt, fork for redistribution, or create derivative works from this software or its original assets.
+- Rebrand, resell, sublicense, or present this software as another product or service.
+- Host or deploy this software publicly or commercially (including ad-supported or paid instances) without prior written permission from the copyright holder.
+
+The VoiceMath name, branding, logo, original artwork, and source code remain the exclusive property of the copyright holder.
+
+Third-Party Components
+Vendored third-party libraries and fonts remain subject to their own respective licenses included alongside them:
+- vendor/fflate/LICENSE (fflate)
+- vendor/ogv/COPYING, COPYING-ogg.txt, COPYING-theora.txt, COPYING-vorbis.txt (ogv.js and codecs)
+- vendor/fonts/OFL-bricolagegrotesque.txt and OFL-figtree.txt (SIL Open Font License 1.1)
+
+Disclaimer
+This software is provided "AS IS", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, and noninfringement. In no event shall the copyright holder be liable for any claim, damages, or other liability arising from the use of or inability to use this software.
+
+For licensing or permission requests, contact the repository owner via GitHub: https://github.com/park-bit/VoiceMath
