@@ -1,4 +1,4 @@
-export function collaboration({ project, enter, leave, sync, error, busy, importPack, loadGameBananaPack }) {
+export function collaboration({ project, enter, leave, sync, error, busy, importPack, browsePack, loadGameBananaPack }) {
   const dialog = document.querySelector('#online')
   const roomsButton = document.querySelector('#rooms')
   const message = document.querySelector('#online-message')
@@ -221,6 +221,8 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   const find=id=>document.getElementById(id)
   for(const id of ['coop-open','room-library'])find(id).onclick=show
   find('room-import').onclick=importPack
+  const roomBrowse=find('room-browse')
+  if (roomBrowse) roomBrowse.onclick=browsePack
   function showRoomMode(join){
     find('join-tab').setAttribute('aria-pressed',join)
     find('create-tab').setAttribute('aria-pressed',!join)
@@ -284,6 +286,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   }
   request('health').then(()=>{
     roomsButton.hidden=false
+    if (roomBrowse) roomBrowse.hidden=false
     find('coop').hidden=find('room-library').hidden=false
     draw()
     if(invitation) show()
@@ -292,6 +295,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   const owns = index => !room || Boolean(room.players.find(p=>p.id===room.you)?.roles.includes(room.speakers[index]))
   return {
     packChanged:draw,
+    openCreate(){ showRoomMode(false); show() },
     canRecord:index=>!pending && (!room || room.started && owns(index)),
     active:()=>Boolean(room),
     owns,

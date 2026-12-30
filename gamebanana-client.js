@@ -592,34 +592,55 @@ export function gameBananaBrowser(onImport) {
           const action = document.createElement('button')
           action.type = 'button'
           action.className = 'box'
+          let chosenChars = null
+          let inlinePickerReady = false
+          const actionsWrap = document.createElement('div')
+          actionsWrap.className = 'gb-file-actions'
           if (file.unsupportedFormat) {
             action.disabled = true
             action.textContent = 'Needs Docker for .' + (file.ext || 'rar')
+            actionsWrap.append(action)
           } else if (file.tooLarge) {
             action.disabled = true
             action.textContent = 'Over ' + maxMb + ' MB limit'
+            actionsWrap.append(action)
           } else if (!file.approved) {
             action.disabled = true
             action.textContent = 'Outside Dub Mode'
+            actionsWrap.append(action)
           } else {
-            let chosenChars = null
             action.textContent = file.cached ? 'Open in studio' : 'Load in studio'
             action.onclick = () => openPack(listing.modId, file.id, null, {
               modName: listing.name,
               fileName: file.name,
-              characters: chosenChars
+              characters: chosenChars,
+              skipPicker: inlinePickerReady
             })
-            row.append(meta, action)
-            if (file.cached) {
-              const charsBox = document.createElement('div')
-              charsBox.className = 'gb-file-chars'
-              charsBox.hidden = true
-              row.append(charsBox)
-              const packKey = listing.modId + '-' + file.id
-              api('index/' + packKey, {}, signal)
-                .then(r => r.json())
-                .then(idx => {
-                  if (signal.aborted || !Array.isArray(idx.characters) || idx.characters.length <= 1) return
+            const hostBtn = document.createElement('button')
+            hostBtn.type = 'button'
+            hostBtn.className = 'box gb-host-btn'
+            hostBtn.textContent = 'Create room'
+            hostBtn.onclick = () => openPack(listing.modId, file.id, null, {
+              modName: listing.name,
+              fileName: file.name,
+              characters: chosenChars,
+              skipPicker: inlinePickerReady,
+              multiplayer: true
+            })
+            actionsWrap.append(action, hostBtn)
+          }
+          row.append(meta, actionsWrap)
+          if (!action.disabled && file.cached) {
+            const charsBox = document.createElement('div')
+            charsBox.className = 'gb-file-chars'
+            charsBox.hidden = true
+            row.append(charsBox)
+            const packKey = listing.modId + '-' + file.id
+            api('index/' + packKey, {}, signal)
+              .then(r => r.json())
+              .then(idx => {
+                if (signal.aborted || !Array.isArray(idx.characters) || idx.characters.length <= 1) return
+                inlinePickerReady = true
                   const selected = new Set(idx.characters.map(c => c.name))
                   const head = document.createElement('div')
                   head.className = 'gb-char-head'
@@ -666,9 +687,8 @@ export function gameBananaBrowser(onImport) {
                   charsBox.hidden = false
                 })
                 .catch(() => {})
-            }
           }
-          if (!row.parentElement) detailFiles.append(row)
+          detailFiles.append(row)
         }
       }
       status.textContent = ''
@@ -881,7 +901,7 @@ export function gameBananaBrowser(onImport) {
         setBar(100, false)
         statStage.textContent = 'Ready'
         statPct.textContent = '100%'
-        onImport(project)
+        onImport(project, { multiplayer: Boolean(meta.multiplayer) })
         showMode('list')
         navigate('/')
       }

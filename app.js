@@ -723,19 +723,24 @@ for(const mode of ['hear','take','preview'])$(mode).onclick=()=>play(mode).catch
 $('preview-start').onclick=()=>play('preview',true).catch(error)
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('screen').requestFullscreen().catch(error)
 const serverMode=location.protocol!=='file:'
-function applyImportedPack(imported){
+let pendingMultiplayer=false
+function applyImportedPack(imported, opts={}){
  if(recording||online.active())throw new Error('Finish your current recording or room before importing.')
+ const openRoom=Boolean(opts.multiplayer||pendingMultiplayer)
+ pendingMultiplayer=false
  load(imported)
  online.packChanged?.()
+ if(openRoom&&serverMode)online.openCreate?.()
 }
 const gbBrowser=gameBananaBrowser(applyImportedPack)
 if(serverMode){
  for(const id of ['nav-packs','browse-gb','library-gb'])$(id).hidden=false
- $('nav-packs').onclick=()=>gbBrowser.open()
- $('browse-gb').onclick=()=>gbBrowser.open()
- $('library-gb').onclick=()=>{closeLibrary();gbBrowser.open()}
+ $('nav-packs').onclick=()=>{pendingMultiplayer=false;gbBrowser.open()}
+ $('browse-gb').onclick=()=>{pendingMultiplayer=false;gbBrowser.open()}
+ $('library-gb').onclick=()=>{pendingMultiplayer=false;closeLibrary();gbBrowser.open()}
 }
-function openImport(){
+function openImport(forMultiplayer=false){
+ pendingMultiplayer=forMultiplayer===true
  modal('Import a pack ZIP','<div id="drop-pack">Drop a pack ZIP here<br><small>Stored only in this browser</small></div>')
  action('Choose pack ZIP',()=>$('file').click())
  if(serverMode&&!online.active()){
@@ -753,8 +758,8 @@ function openImport(){
   importFile(event.dataTransfer.files[0])
  }
 }
-$('upload').onclick=openImport
-$('switch-pack').onclick=()=>{if(serverMode)gbBrowser.open();else openImport()}
+$('upload').onclick=()=>openImport(false)
+$('switch-pack').onclick=()=>{if(serverMode){pendingMultiplayer=false;gbBrowser.open()}else openImport(false)}
 $('reload-video').onclick=()=>{if(project){$('monitor-status').textContent='Loading video…';attachVideo(project)}}
 $('timeline').onclick=e=>{
  if(!project||recording)return
@@ -769,7 +774,7 @@ $('timeline').onkeydown=e=>{
  if(e.key==='ArrowLeft'){e.preventDefault();step(-1)}
  if(e.key==='ArrowRight'){e.preventDefault();step(1)}
 }
-$('upload-footer').onclick=openImport
+$('upload-footer').onclick=()=>openImport(false)
 $('demo').onclick=async()=>{if(!online.active())load(await demo())}
 async function importFile(file){
  if(!file||recording||online.active())return
@@ -777,7 +782,7 @@ async function importFile(file){
  status('Reading pack…')
  try{
   const imported=await unpack(file)
-  if(!recording&&!online.active()){load(imported);online.packChanged?.()}
+  if(!recording&&!online.active()){applyImportedPack(imported)}
  }catch(e){error(e)}
 }
 $('file').onchange=e=>{importFile(e.target.files[0]);e.target.value=''}
@@ -786,7 +791,7 @@ window.ondrop=e=>{
  e.preventDefault()
  if(!document.querySelector('dialog[open]'))importFile(e.dataTransfer.files[0])
 }
-$('studio').onclick=()=>{halt();gbBrowser.close?.();window.scrollTo(0,0)}
+$('studio').onclick=()=>{pendingMultiplayer=false;halt();gbBrowser.close?.();window.scrollTo(0,0)}
 $('maker').onclick=()=>{halt();openMaker(load)}
 $('make-link').onclick=()=>$('maker').click()
 $('guide').onclick=()=>$('help').click()
@@ -833,7 +838,7 @@ $('library-filter').oninput=({target})=>{
  for(const button of $('library-items').querySelectorAll('button'))button.hidden=!button.textContent.toLowerCase().includes(target.value.toLowerCase())
 }
 $('library-close').onclick=closeLibrary
-$('library-upload').onclick=openImport
+$('library-upload').onclick=()=>openImport(false)
 $('library').onclick=$('quick-packs').onclick=()=>library()
 $('recordings').onclick=$('quick-recordings').onclick=()=>library(true)
 $('help').onclick=()=>modal('How to dub','Listen to the selected line, then press R to record. Your microphone stops when the cue ends. Recording again replaces that take.<br><br>Use ← and → to change lines. Space plays the original. Preview fills missing takes with the original audio.<br><br>Drop a ZIP with matching audio and text filenames here, or use Pack maker to mark lines in a video. Export a session to keep your work.')
@@ -922,7 +927,8 @@ document.addEventListener('keydown',e=>{
 })
 const online=collaboration({
  project:()=>project,
- importPack:openImport,
+ importPack:()=>{$('online').close();openImport(true)},
+ browsePack:()=>{pendingMultiplayer=true;$('online').close();gbBrowser.open()},
  loadGameBananaPack:(modId,fileId,options)=>gbBrowser.loadPack(modId,fileId,options),
  enter:current=>{
   closeLibrary()
