@@ -1,4 +1,4 @@
-export function collaboration({ project, enter, leave, sync, error, busy, importPack }) {
+export function collaboration({ project, enter, leave, sync, error, busy, importPack, loadGameBananaPack }) {
   const dialog = document.querySelector('#online')
   const roomsButton = document.querySelector('#rooms')
   const message = document.querySelector('#online-message')
@@ -29,6 +29,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
       const result=await crypto.subtle.digest('SHA-256',bytes)
       return Array.from(new Uint8Array(result), number=>number.toString(16).padStart(2,'0')).join('')
     }
+    if (pack.packKey) return hash(new TextEncoder().encode('gamebanana:'+pack.packKey))
     async function media(blob) { return blob ? hash(await blob.arrayBuffer()) : null }
     const manifest=[]
     for(const cue of pack.lines) {
@@ -53,15 +54,42 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     control.onclick=()=>run(fn)
     return control
   }
+  function formatBytes(size) {
+    if (!Number.isFinite(size) || size <= 0) return '0 B'
+    if (size < 1024 * 1024) return Math.round(size / 1024) + ' KB'
+    return (size / (1024 * 1024)).toFixed(1) + ' MB'
+  }
+  const hasMatchingPack = () => Boolean(room && project() && (!room.packKey || project().packKey === room.packKey))
+  async function loadAssignedPack(roles) {
+    if (!room?.packKey || !loadGameBananaPack) return
+    const [modId, fileId] = room.packKey.split('-')
+    status('Preparing ' + (room.packName || 'pack') + '…')
+    const imported = await loadGameBananaPack(modId, fileId, {
+      characters: roles,
+      onServerProgress: info => {
+        if (info.stage === 'downloading' && info.totalBytes > 0) {
+          status('Downloading on server: ' + Math.round((info.downloadedBytes / info.totalBytes) * 100) + '%')
+        } else if (info.stage === 'extracting') {
+          status('Extracting on server (' + info.extractedFiles + '/' + (info.totalFiles || '?') + ')…')
+        }
+      },
+      onProgress: info => {
+        const pct = info.totalBytes > 0 ? ' (' + Math.round((info.loadedBytes / info.totalBytes) * 100) + '%)' : ''
+        status('Loading your lines: ' + formatBytes(info.loadedBytes) + (info.totalBytes > 0 ? ' / ' + formatBytes(info.totalBytes) : '') + pct)
+      }
+    })
+    if (!imported) throw new Error('Could not load the room pack.')
+    enter(imported)
+  }
   function draw() {
     roomsButton.textContent=room?'Room '+room.code:'Multiplayer'
     joinForm.hidden=!!room
-    document.querySelector('#room-pack-name').textContent=project()?.name||'No pack selected'
+    document.querySelector('#room-pack-name').textContent=project()?.name||(inviteInfo?.packName?inviteInfo.packName+' (GameBanana - join first, pick role)':'No pack selected')
     lobby.hidden=!room
     if (!room) return
     lobby.replaceChildren()
     const code=document.createElement('p')
-    code.textContent='Room '+room.code
+    code.textContent='Room '+room.code+(room.packName?' · '+room.packName:'')
     lobby.append(code,button('Copy invite',async()=>{
       const invite=new URL(location.href)
       invite.searchParams.set('room',room.code)
@@ -96,11 +124,24 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
         label.append(check,' '+role)
         roles.append(label)
       }
-      lobby.append(roles,button(me.ready?'Cancel ready':'Ready',async()=>{
-        if (!me.roles.length) throw new Error('Choose at least one role.')
-        room=await request('roles',{code:room.code,roles:me.roles,ready:!me.ready})
-      }))
+      lobby.append(roles)
+      if (room.packKey && !hasMatchingPack()) {
+        lobby.append(button('Load my lines & Ready',async()=>{
+          if (!me.roles.length) throw new Error('Choose at least one role.')
+          await loadAssignedPack(me.roles)
+          room=await request('roles',{code:room.code,roles:me.roles,ready:true})
+        }))
+      } else {
+        lobby.append(button(me.ready?'Cancel ready':'Ready',async()=>{
+          if (!me.roles.length) throw new Error('Choose at least one role.')
+          room=await request('roles',{code:room.code,roles:me.roles,ready:!me.ready})
+        }))
+      }
       if (room.you===room.host) lobby.append(button('Start recording',async()=>{
+        if (room.packKey && !hasMatchingPack()) {
+          if (!me.roles.length) throw new Error('Choose at least one role first.')
+          await loadAssignedPack(me.roles)
+        }
         room=await request('start',{code:room.code})
       }))
     } else {
@@ -108,7 +149,13 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
       const recorded=Object.keys(room.takes).length
       progress.textContent=recorded===room.speakers.length?'All takes shared. Preview or export the dub in the studio.':
         recorded+' / '+room.speakers.length+' takes shared. Record the lines assigned to you.'
-      lobby.append(progress,button('Back to studio',()=>dialog.close()))
+      lobby.append(progress)
+      if (room.packKey && !hasMatchingPack()) {
+        lobby.append(button('Load my lines',async()=>{
+          await loadAssignedPack(me.roles)
+        }))
+      }
+      lobby.append(button('Back to studio',()=>dialog.close()))
     }
     lobby.append(button(room.you===room.host?'Close room':'Leave room',exit))
   }
@@ -138,6 +185,11 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
       const next=await request('room?'+new URLSearchParams({code:room.code}))
       room=next
       const current=project()
+      if (!current || (next.packKey && current.packKey !== next.packKey)) {
+        const state=JSON.stringify(room)
+        if (state!==refresh.state) { refresh.state=state; draw() }
+        return
+      }
       for(const [index,id] of Object.entries(next.takes)) {
         if (applied.get(index)===id) continue
         const audio=await request('take?'+new URLSearchParams({code:next.code,cue:index,id}))
@@ -179,22 +231,54 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   }
   find('join-tab').onclick=()=>showRoomMode(true)
   find('create-tab').onclick=()=>showRoomMode(false)
+  let inviteInfo=null
+  async function lookupInvite(code) {
+    const clean=String(code||'').trim().toUpperCase()
+    if (!/^[A-F0-9]{8}$/.test(clean)) { inviteInfo=null; draw(); return null }
+    try {
+      inviteInfo=await request('room-info?'+new URLSearchParams({code:clean}))
+      draw()
+      return inviteInfo
+    } catch {
+      inviteInfo=null
+      return null
+    }
+  }
   const invitation=new URL(location.href).searchParams.get('room')
-  if(invitation){joinForm.elements.code.value=invitation;showRoomMode(true)}
+  if(invitation){joinForm.elements.code.value=invitation;showRoomMode(true);lookupInvite(invitation)}
+  joinForm.elements.code.oninput=()=>{
+    if (joinForm.elements.code.value.trim().length===8) lookupInvite(joinForm.elements.code.value)
+    else if (inviteInfo) { inviteInfo=null; draw() }
+  }
   joinForm.onsubmit=event=>{
     event.preventDefault()
     const create=event.submitter?.value==='create'
     run(async()=>{
       const current=project()
       if (room) return
-      if (!current) throw new Error('Import the voice pack before creating or joining a room.')
       const name=joinForm.elements.name.value.trim()
       try { if(name) localStorage.setItem('voicemath_name',name); else localStorage.removeItem('voicemath_name') } catch {}
-      const pack=await fingerprint(current)
-      if (busy()||project()!==current) throw new Error('The selected pack changed. Please try again.')
-      room=await request(create?'create':'join',create?{name,pack,speakers:current.lines.map(l=>l.speaker||'Voice')}:
-        {name,pack,code:joinForm.elements.code.value.trim()})
-      enter(current)
+      if (create) {
+        if (!current) throw new Error('Import the voice pack before creating a room.')
+        const pack=await fingerprint(current)
+        if (busy()||project()!==current) throw new Error('The selected pack changed. Please try again.')
+        room=await request('create',{name,pack,packKey:current.packKey||undefined,packName:current.name,speakers:current.lines.map(l=>l.speaker||'Voice')})
+        enter(current)
+      } else {
+        const code=joinForm.elements.code.value.trim().toUpperCase()
+        const info=inviteInfo?.code===code ? inviteInfo : await lookupInvite(code)
+        if (info?.packKey) {
+          const matching=current?.packKey===info.packKey
+          room=await request('join',{name,code,packKey:matching?current.packKey:undefined,roleFirst:!matching})
+          if (matching) enter(current)
+        } else {
+          if (!current) throw new Error('Import the voice pack before joining a room.')
+          const pack=await fingerprint(current)
+          if (busy()||project()!==current) throw new Error('The selected pack changed. Please try again.')
+          room=await request('join',{name,pack,code})
+          enter(current)
+        }
+      }
       timer=setInterval(refresh,1000)
     })
   }

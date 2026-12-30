@@ -114,6 +114,25 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
       const key=path.slice('/api/gamebanana/progress/'.length)
       return send(gameBanana.getProgress(key))
     }
+    if (path.startsWith('/api/gamebanana/index/') && req.method==='GET') {
+      const key=path.slice('/api/gamebanana/index/'.length)
+      return send(await gameBanana.getPackIndex(key))
+    }
+    if (path.startsWith('/api/gamebanana/bundle/') && post) {
+      const key=path.slice('/api/gamebanana/bundle/'.length)
+      const body=await json()
+      const bundle=await gameBanana.openBundle(key, body?.indices)
+      res.setHeader('Content-Type','application/octet-stream')
+      res.setHeader('Cache-Control','private, max-age=3600')
+      res.setHeader('Content-Length',bundle.totalSize)
+      try {
+        await pipeline(bundle.stream,res)
+      } catch (err) {
+        if (err.code==='ERR_STREAM_PREMATURE_CLOSE' || err.code==='ECONNRESET' || req.aborted || res.destroyed) return
+        throw err
+      }
+      return
+    }
     if (path.startsWith('/api/gamebanana/file/') && (req.method==='GET' || req.method==='HEAD')) {
       const parts=path.slice('/api/gamebanana/file/'.length).split('/')
       if (parts.length!==2) fail(400,'Invalid pack file reference.')
@@ -146,12 +165,15 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
     let room = rooms.get(code)
     if (room?.expires<=now) { rooms.delete(code); room=null }
     const state = (room,viewer) => ({
-      code:room.code, host:room.host, you:viewer, pack:room.pack, speakers:room.speakers, started:room.started,
+      code:room.code, host:room.host, you:viewer, pack:room.pack, packKey:room.packKey||null, packName:room.packName||null,
+      speakers:room.speakers, started:room.started,
       players:[...room.players].map(([id,player])=>({id,...player})),
       takes:Object.fromEntries([...room.takes].map(([cue,take])=>[cue,take.id]))
     })
     if (path==='/api/create' && post) {
-      const {pack,speakers}=body||{}
+      const {pack,speakers,packKey,packName}=body||{}
+      const validKey = typeof packKey==='string' && /^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(packKey) ? packKey : null
+      const safePackName = typeof packName==='string' ? packName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120) : ''
       if (!/^[a-f0-9]{64}$/.test(pack) || !Array.isArray(speakers) || !speakers.length ||
           speakers.length>300 || speakers.some(s=>typeof s!=='string'||!s||s.length>100)) fail(400,'Choose a supported voice pack.')
       const playerId=ensureSession()
@@ -159,14 +181,26 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
         fail(409,'Room limit reached. Close an existing room first.')
       let invite
       do { invite=randomBytes(4).toString('hex').toUpperCase() } while (rooms.has(invite))
-      room={code:invite,host:playerId,pack,speakers,started:false,players:new Map(),takes:new Map(),expires:now+day,nextPlayer:1}
+      room={code:invite,host:playerId,pack,packKey:validKey,packName:safePackName||null,speakers,started:false,players:new Map(),takes:new Map(),expires:now+day,nextPlayer:1}
       room.players.set(playerId,{name:cleanName(body?.name)||'Player '+room.nextPlayer++,roles:[],ready:false})
       rooms.set(invite,room)
       return send(state(room,playerId))
     }
     if (!room) fail(404,'Room expired or the code is incorrect.')
+    if (path==='/api/room-info' && req.method==='GET') {
+      return send({
+        code:room.code,
+        packKey:room.packKey||null,
+        packName:room.packName||null,
+        speakers:room.speakers,
+        started:room.started,
+        players:[...room.players.values()].map(p=>({name:p.name,roles:p.roles,ready:p.ready}))
+      })
+    }
     if (path==='/api/join' && post) {
-      if (body.pack!==room.pack) fail(409,'Load the same voice pack as the host.')
+      const roleFirst = Boolean(body?.roleFirst && room.packKey)
+      const keyMatch = Boolean(room.packKey && body?.packKey && body.packKey===room.packKey)
+      if (!roleFirst && !keyMatch && body.pack!==room.pack) fail(409,'Load the same voice pack as the host.')
       const playerId=ensureSession()
       const displayName=cleanName(body?.name)
       if (!room.players.has(playerId)) {

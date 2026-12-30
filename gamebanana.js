@@ -1,4 +1,4 @@
-import { mkdir, open, rm, stat } from 'node:fs/promises'
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { detectArchiveTool, extractArchive } from './archive.js'
 import { createR2Cache } from './r2.js'
+import { base, ext as pathExt, isBackingName, parseCueMeta, stem } from './packs.js'
 
 const MB = 1024 * 1024
 const metaLimit = 2 * MB
@@ -120,6 +121,215 @@ function isDubCategory(data) {
 function fileMime(name) {
   const ext = name.split('.').pop().toLowerCase()
   return mimeByExt[ext] || 'application/octet-stream'
+}
+
+async function readWavDuration(handle, fileSize) {
+  const headLen = Math.min(fileSize, 4096)
+  if (headLen < 44) return null
+  const buf = Buffer.alloc(headLen)
+  const { bytesRead } = await handle.read(buf, 0, headLen, 0)
+  if (bytesRead < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null
+  let offset = 12
+  let byteRate = 0
+  let dataSize = 0
+  while (offset + 8 <= bytesRead) {
+    const id = buf.toString('ascii', offset, offset + 4)
+    const size = buf.readUInt32LE(offset + 4)
+    if (id === 'fmt ' && size >= 16 && offset + 8 + 12 <= bytesRead) {
+      byteRate = buf.readUInt32LE(offset + 16)
+    } else if (id === 'data') {
+      dataSize = Math.min(size, Math.max(0, fileSize - (offset + 8)))
+      break
+    }
+    offset += 8 + size + (size & 1)
+  }
+  if (!byteRate || !dataSize) return null
+  const sec = dataSize / byteRate
+  return Number.isFinite(sec) && sec > 0 && sec <= 900 ? sec : null
+}
+
+async function readOggDuration(handle, fileSize) {
+  if (fileSize < 64) return null
+  const headLen = Math.min(fileSize, 4096)
+  const head = Buffer.alloc(headLen)
+  const { bytesRead: headRead } = await handle.read(head, 0, headLen, 0)
+  if (headRead < 36 || head.toString('ascii', 0, 4) !== 'OggS') return null
+  let sampleRate = 0
+  const vorbisAt = head.indexOf('\x01vorbis')
+  if (vorbisAt >= 0 && vorbisAt + 16 <= headRead) {
+    sampleRate = head.readUInt32LE(vorbisAt + 12)
+  } else if (head.indexOf('OpusHead') >= 0) {
+    sampleRate = 48000
+  }
+  if (!sampleRate) return null
+  const tailLen = Math.min(fileSize, 65536)
+  const tail = Buffer.alloc(tailLen)
+  const { bytesRead: tailRead } = await handle.read(tail, 0, tailLen, fileSize - tailLen)
+  for (let i = tailRead - 27; i >= 0; i--) {
+    if (tail[i] === 0x4f && tail[i + 1] === 0x67 && tail[i + 2] === 0x67 && tail[i + 3] === 0x53) {
+      const granule = tail.readBigUInt64LE(i + 6)
+      if (granule === 0xffffffffffffffffn || granule === 0n) continue
+      const sec = Number(granule) / sampleRate
+      if (Number.isFinite(sec) && sec > 0 && sec <= 900) return sec
+    }
+  }
+  return null
+}
+
+async function readAudioDuration(filePath, fileSize, extName) {
+  if (extName !== 'wav' && extName !== 'ogg' && extName !== 'opus') return null
+  const handle = await open(filePath, 'r').catch(() => null)
+  if (!handle) return null
+  try {
+    return extName === 'wav'
+      ? await readWavDuration(handle, fileSize)
+      : await readOggDuration(handle, fileSize)
+  } catch {
+    return null
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+async function buildPackIndex(files) {
+  const indexed = files.map((file, index) => ({ ...file, index }))
+    .filter(file => {
+      const name = base(file.name).toLowerCase()
+      return !/^_made by /i.test(name) && !/^_icon\./i.test(name)
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
+  const byPath = new Map(indexed.map(file => [file.name, file]))
+  const video = indexed.find(file => file.type?.startsWith('video/')) || null
+  const manifestFile = indexed.find(file => base(file.name).toLowerCase() === 'voicemath.json')
+
+  const summarize = (cues, backing) => {
+    const map = new Map()
+    let totalAudioBytes = 0
+    for (const cue of cues) {
+      const name = cue.speaker || 'Voice'
+      const cur = map.get(name) || { name, lines: 0, bytes: 0 }
+      cur.lines++
+      cur.bytes += cue.audioSize || 0
+      map.set(name, cur)
+      totalAudioBytes += cue.audioSize || 0
+    }
+    return {
+      version: 1,
+      backingIndex: backing ? backing.index : null,
+      backingSize: backing ? backing.size : 0,
+      videoIndex: video ? video.index : null,
+      videoType: video ? video.type : null,
+      videoSize: video ? video.size : 0,
+      characters: [...map.values()].sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name)),
+      totalAudioBytes,
+      cues
+    }
+  }
+
+  if (manifestFile && manifestFile.size <= 4 * MB) {
+    try {
+      const data = JSON.parse(await readFile(manifestFile.path, 'utf8'))
+      if (data?.version === 1 && Array.isArray(data.lines) && data.lines.length) {
+        const root = manifestFile.name.slice(0, manifestFile.name.lastIndexOf('/') + 1)
+        const find = path => path ? byPath.get(root + path) || null : null
+        const backing = find(data.backing)
+        const cues = data.lines.map(line => {
+          const orig = find(line.original)
+          const img = find(line.image)
+          const take = find(line.take)
+          return {
+            speaker: String(line.speaker || 'Voice'),
+            text: String(line.text || ''),
+            start: Number(line.start) || 0,
+            duration: Number(line.duration) > 0 ? Number(line.duration) : 1,
+            durationEstimated: false,
+            audioIndex: orig ? orig.index : null,
+            audioSize: orig ? orig.size : 0,
+            audioType: orig ? orig.type : null,
+            takeIndex: take ? take.index : null,
+            takeSize: take ? take.size : 0,
+            takeType: take ? take.type : null,
+            imageIndex: img ? img.index : null,
+            imageSize: img ? img.size : 0,
+            imageType: img ? img.type : null,
+            volume: Number.isFinite(line.volume) ? Math.max(0, Math.min(2, line.volume)) : 1,
+            offset: Number.isFinite(line.offset) ? line.offset : 0
+          }
+        })
+        return summarize(cues, backing)
+      }
+    } catch {}
+  }
+
+  const audio = indexed.filter(file => file.type?.startsWith('audio/'))
+  const backing = audio.find(file => isBackingName(file.name)) || null
+  const voiceFiles = audio.filter(file => file !== backing)
+  if (!voiceFiles.length) return null
+  const captions = indexed.filter(file => {
+    const ext = pathExt(file.name)
+    return (ext === 'txt' || ext === 'ini') && !/^_made by /i.test(base(file.name)) && file.size <= 4 * MB
+  })
+  const images = indexed.filter(file => file.type?.startsWith('image/') && !/^_icon$/i.test(stem(base(file.name))))
+
+  const metaTexts = new Map()
+  const readText = async file => {
+    if (!metaTexts.has(file.path)) metaTexts.set(file.path, await readFile(file.path, 'utf8').catch(() => ''))
+    return metaTexts.get(file.path)
+  }
+
+  const rawCues = []
+  let hasTimestamps = false
+  for (const file of voiceFiles) {
+    const key = stem(file.name).toLowerCase()
+    const match = candidates => {
+      const matches = candidates.filter(candidate => stem(base(candidate.name)).toLowerCase() === base(key))
+      return matches.length === 1 ? matches[0] : matches.find(candidate => stem(candidate.name).toLowerCase() === key)
+    }
+    const captionFile = match(captions)
+    const rawCaption = captionFile ? (await readText(captionFile)).trim() : ''
+    const meta = rawCaption ? parseCueMeta(rawCaption) : null
+    const text = meta ? (meta.text ?? stem(base(file.name))) : (rawCaption || stem(base(file.name)))
+    const label = !meta ? text.match(/^([^:\r\n]{1,50}):\s*([\s\S]*)$/) : null
+    const imageFile = (meta?.image && images.find(img => base(img.name).toLowerCase() === base(meta.image).toLowerCase()))
+      || match(images) || null
+    const duration = await readAudioDuration(file.path, file.size, pathExt(file.name))
+    if (meta?.start !== undefined) hasTimestamps = true
+    rawCues.push({
+      speaker: meta?.speaker || label?.[1] || 'Voice',
+      text: label?.[2] ?? text,
+      start: meta?.start,
+      duration,
+      durationEstimated: duration === null,
+      audioIndex: file.index,
+      audioSize: file.size,
+      audioType: file.type,
+      imageIndex: imageFile ? imageFile.index : null,
+      imageSize: imageFile ? imageFile.size : 0,
+      imageType: imageFile ? imageFile.type : null,
+      volume: 1,
+      offset: 0
+    })
+  }
+
+  if (hasTimestamps) {
+    rawCues.sort((a, b) => (a.start ?? Number.MAX_SAFE_INTEGER) - (b.start ?? Number.MAX_SAFE_INTEGER))
+  }
+  let cursor = 0
+  for (let i = 0; i < rawCues.length; i++) {
+    const cue = rawCues[i]
+    const nextStart = rawCues[i + 1]?.start
+    if (cue.start === undefined) cue.start = cursor
+    if (cue.duration === null) {
+      if (Number.isFinite(nextStart) && nextStart > cue.start) {
+        cue.duration = Math.max(0.25, Math.min(60, nextStart - cue.start))
+      } else {
+        cue.duration = 2
+      }
+    }
+    if (cue.start + cue.duration > 900) return null
+    cursor = Math.max(cursor + cue.duration, cue.start + cue.duration)
+  }
+  return summarize(rawCues, backing)
 }
 
 async function bytes(response, limit) {
@@ -468,6 +678,7 @@ export function gameBananaImporter({
       modId: entry.modId,
       fileId: entry.fileId,
       name: entry.name,
+      ...(entry.index ? { index: entry.index } : {}),
       files: entry.files.map((file, index) => ({
         index, name: file.name, size: file.size, type: file.type
       }))
@@ -679,10 +890,11 @@ export function gameBananaImporter({
           type: fileMime(item.name),
           path: item.path
         }))
+        const index = await buildPackIndex(files).catch(() => null)
         const now = Date.now()
         const entry = {
           key, modId, fileId: file.id, name: listing.name || file.name,
-          dir, size: totalSize, files, accessed: now, expires: now + cacheAge
+          dir, size: totalSize, files, index, accessed: now, expires: now + cacheAge
         }
         packs.set(key, entry)
         cacheBytes += totalSize
@@ -763,5 +975,130 @@ export function gameBananaImporter({
     }
   }
 
-  return { mods, profile, loadPack, getProgress, openFile, sweep }
+  async function getPackIndex(key) {
+    sweep()
+    if (!/^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(key)) fail(400,'Invalid pack key.')
+    const entry = packs.get(key)
+    if (entry) {
+      entry.accessed = Date.now()
+      entry.expires = entry.accessed + cacheAge
+      if (entry.index === undefined) entry.index = await buildPackIndex(entry.files).catch(() => null)
+      if (!entry.index) fail(404,'No character index is available for this pack.')
+      return {
+        key: entry.key, modId: entry.modId, fileId: entry.fileId, name: entry.name,
+        characters: entry.index.characters,
+        backingSize: entry.index.backingSize,
+        totalAudioBytes: entry.index.totalAudioBytes,
+        cueCount: entry.index.cues.length,
+        hasVideo: entry.index.videoIndex !== null
+      }
+    }
+    if (r2.enabled) {
+      const remote = await r2.getManifest(key).catch(() => null)
+      if (remote?.index) {
+        return {
+          key: remote.key || key,
+          modId: remote.modId || key.split('-')[0],
+          fileId: remote.fileId || key.split('-')[1],
+          name: remote.name || 'Pack',
+          characters: remote.index.characters,
+          backingSize: remote.index.backingSize,
+          totalAudioBytes: remote.index.totalAudioBytes,
+          cueCount: remote.index.cues.length,
+          hasVideo: remote.index.videoIndex !== null
+        }
+      }
+    }
+    fail(404,'This pack is not cached with a character index yet.')
+  }
+
+  async function openBundle(key, rawIndices) {
+    sweep()
+    if (!/^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(key)) fail(400,'Invalid pack key.')
+    if (!Array.isArray(rawIndices) || !rawIndices.length || rawIndices.length > 2048) {
+      fail(400,'Choose between 1 and 2048 files to bundle.')
+    }
+    const indices = [...new Set(rawIndices.map(Number))]
+    if (indices.some(n => !Number.isInteger(n) || n < 0 || n > 9999)) {
+      fail(400,'Invalid file index.')
+    }
+    const entry = packs.get(key)
+    let fileList = entry?.files || null
+    let fromR2 = false
+    if (!fileList && r2.enabled) {
+      const remote = await r2.getManifest(key)
+      if (remote?.files) {
+        fileList = remote.files
+        fromR2 = true
+      }
+    }
+    if (!fileList) fail(404,'This pack is no longer cached on the server. Load it again.')
+    if (entry) {
+      entry.accessed = Date.now()
+      entry.expires = entry.accessed + cacheAge
+    }
+    const selected = []
+    let totalSize = 0
+    for (const index of indices) {
+      const meta = fileList[index]
+      if (!meta) fail(404,'A requested file is not part of this pack.')
+      let size = meta.size || 0
+      if (!fromR2) {
+        const info = await stat(meta.path).catch(() => null)
+        if (!info) {
+          removePack(key)
+          fail(404,'This pack is no longer cached on the server. Load it again.')
+        }
+        size = info.size
+      }
+      totalSize += 8 + size
+      if (totalSize > maxExpandedBytes) fail(413,'Requested bundle exceeds the server limit.')
+      selected.push({ index, size, meta })
+    }
+
+    async function* generate() {
+      if (fromR2) {
+        // Prefetch a small sliding window from object storage to hide per-file latency.
+        const windowSize = Math.min(6, selected.length)
+        const pending = new Map()
+        let nextFetch = 0
+        const startFetch = pos => {
+          const item = selected[pos]
+          const promise = (async () => {
+            const remote = await r2.openObject(key, String(item.index))
+            if (!remote) fail(404,'A requested file is missing from object storage.')
+            const chunks = []
+            for await (const chunk of remote.stream) chunks.push(chunk)
+            return Buffer.concat(chunks)
+          })()
+          promise.catch(() => {})
+          pending.set(pos, promise)
+        }
+        while (nextFetch < windowSize) startFetch(nextFetch++)
+        for (let pos = 0; pos < selected.length; pos++) {
+          const item = selected[pos]
+          const data = await pending.get(pos)
+          pending.delete(pos)
+          if (nextFetch < selected.length) startFetch(nextFetch++)
+          const header = Buffer.allocUnsafe(8)
+          header.writeUInt32BE(item.index, 0)
+          header.writeUInt32BE(data.byteLength, 4)
+          yield header
+          if (data.byteLength) yield data
+        }
+      } else {
+        for (const item of selected) {
+          const header = Buffer.allocUnsafe(8)
+          header.writeUInt32BE(item.index, 0)
+          header.writeUInt32BE(item.size, 4)
+          yield header
+          for await (const chunk of createReadStream(item.meta.path)) yield chunk
+        }
+      }
+    }
+
+    return { totalSize, stream: Readable.from(generate()) }
+  }
+
+  return { mods, profile, loadPack, getProgress, getPackIndex, openBundle, openFile, sweep }
 }

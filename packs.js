@@ -9,9 +9,12 @@ const types = new Map(Object.entries({
   gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm',
   ogv: 'video/ogg', mov: 'video/quicktime'
 }));
-const ext = path => path.split('.').pop().toLowerCase();
-const stem = path => path.replace(/\.[^./]+$/, '');
-const base = path => path.split('/').pop();
+export const ext = path => path.split('.').pop().toLowerCase();
+export const stem = path => path.replace(/\.[^./]+$/, '');
+export const base = path => path.split('/').pop();
+export const isBackingName = path => /^_?(backing|backing_track|bgm|background|instrumental|music)$/i.test(stem(base(path)));
+export const isIgnoredPackAsset = path => /^_made by /i.test(base(path)) || /^_icon\./i.test(base(path));
+export const mediaTypeFor = path => types.get(ext(path)) || '';
 const maxBytes = 256 * 1024 * 1024;
 
 function checkCue({ start, duration }) {
@@ -80,7 +83,7 @@ export function extractFiles(archive, limit = maxBytes + 4 * 1024 * 1024) {
   });
 }
 
-function parseCueMeta(raw) {
+export function parseCueMeta(raw) {
   const text = raw.replace(/^\uFEFF/, '').trim();
   if (!/^\[data\]\s*$/im.test(text)) return null;
   const fields = {};
@@ -151,17 +154,13 @@ export async function unpackFiles(files, filename) {
   // Loose packs use matching stems, with a unique basename fallback across folders.
   const audio = paths.filter(p => types.get(ext(p))?.startsWith('audio/'));
   const video = paths.find(p => types.get(ext(p))?.startsWith('video/'));
-  const bed = audio.find(p => /^_?(backing|backing_track|bgm|background|instrumental|music)$/i.test(stem(base(p))));
+  const bed = audio.find(isBackingName);
   const captions = paths.filter(p => (ext(p) === 'txt' || ext(p) === 'ini') && !/^_made by /i.test(base(p)));
   const images = paths.filter(p => types.get(ext(p))?.startsWith('image/') && !/^_icon$/i.test(stem(base(p))));
   if (!audio.some(path => path !== bed))
     throw new Error('No voice clips found. Choose a ZIP with audio files.');
-  const decoder = new OfflineAudioContext(1, 1, 44100);
-  const lines = [];
-  let start = 0;
-  let hasTimestamps = false;
-  for (const path of audio) {
-    if (path === bed) continue;
+  const voicePaths = audio.filter(path => path !== bed);
+  const entries = voicePaths.map(path => {
     const key = stem(path).toLowerCase();
     function match(candidates) {
       const matches = candidates.filter(p => stem(base(p)).toLowerCase() === base(key));
@@ -174,8 +173,25 @@ export async function unpackFiles(files, filename) {
     const label = !meta ? text.match(/^([^:\r\n]{1,50}):\s*([\s\S]*)$/) : null;
     const imagePath = (meta?.image && images.find(p => base(p).toLowerCase() === base(meta.image).toLowerCase()))
       || match(images);
-    const original = media(path, 'audio');
-    const { duration } = await decoder.decodeAudioData(await original.arrayBuffer());
+    return { path, meta, text, label, imagePath, original: media(path, 'audio') };
+  });
+  const decoder = new OfflineAudioContext(1, 1, 44100);
+  const durations = new Array(entries.length);
+  let cursor = 0;
+  async function decodeWorker() {
+    while (cursor < entries.length) {
+      const i = cursor++;
+      const audioBuffer = await decoder.decodeAudioData(await entries[i].original.arrayBuffer());
+      durations[i] = audioBuffer.duration;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, decodeWorker));
+  const lines = [];
+  let start = 0;
+  let hasTimestamps = false;
+  for (let i = 0; i < entries.length; i++) {
+    const { meta, text, label, imagePath, original } = entries[i];
+    const duration = durations[i];
     const cueStart = meta?.start ?? start;
     if (meta?.start !== undefined) hasTimestamps = true;
     checkCue({ start: cueStart, duration });

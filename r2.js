@@ -60,6 +60,7 @@ export function createR2Cache({
   accessKeyId = process.env.R2_ACCESS_KEY_ID || '',
   secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || '',
   publicUrl = process.env.R2_PUBLIC_URL || '',
+  direct = process.env.R2_DIRECT === '1',
   fetcher = fetch
 } = {}) {
   bucket = bucket.trim().replace(/^\/+|\/+$/g, '')
@@ -127,6 +128,45 @@ export function createR2Cache({
     return normalizedPublic ? `${normalizedPublic}/packs/${packKey}/${index}` : ''
   }
 
+  function presignGet(packKey, index, expiresSec = 3600) {
+    if (!enabled) return ''
+    const objectKey = `packs/${packKey}/${index}`
+    const path = objectPath(objectKey)
+    const now = new Date()
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+    const dateStamp = amzDate.slice(0, 8)
+    const scope = `${dateStamp}/${region}/${service}/aws4_request`
+    const url = new URL(baseEndpoint + path)
+    const query = new URLSearchParams({
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': `${accessKeyId}/${scope}`,
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': String(expiresSec),
+      'X-Amz-SignedHeaders': 'host'
+    })
+    const queryString = canonicalQuery(query)
+    const canonical = [
+      'GET',
+      canonicalPath(path),
+      queryString,
+      'host:' + url.host + '\n',
+      'host',
+      'UNSIGNED-PAYLOAD'
+    ].join('\n')
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonical)].join('\n')
+    const signature = createHmac('sha256', signingKey(secretAccessKey, dateStamp, region, service))
+      .update(stringToSign)
+      .digest('hex')
+    url.search = queryString + '&X-Amz-Signature=' + signature
+    return url.toString()
+  }
+
+  function directFileUrl(packKey, index) {
+    if (normalizedPublic) return publicFileUrl(packKey, index)
+    if (direct && enabled) return presignGet(packKey, index)
+    return ''
+  }
+
   async function refreshIndex() {
     if (!enabled || indexed) return
     indexed = true
@@ -166,10 +206,10 @@ export function createR2Cache({
     }
     const manifest = await response.json()
     markKnown(packKey)
-    if (normalizedPublic && Array.isArray(manifest.files)) {
+    if ((normalizedPublic || direct) && Array.isArray(manifest.files)) {
       manifest.files = manifest.files.map(file => ({
         ...file,
-        url: publicFileUrl(packKey, file.index)
+        url: directFileUrl(packKey, file.index)
       }))
     }
     return manifest
@@ -212,6 +252,7 @@ export function createR2Cache({
       name: entry.name,
       totalSize: entry.size,
       source: 'r2',
+      ...(entry.index ? { index: entry.index } : {}),
       files: list.map((file, index) => ({
         index, name: file.name, size: file.size, type: file.type
       }))
@@ -248,6 +289,7 @@ export function createR2Cache({
 
   return {
     enabled,
+    presignGet,
     publicUrl: normalizedPublic,
     hasPack: key => knownKeys.has(key),
     hasMod: modId => knownMods.has(modId),

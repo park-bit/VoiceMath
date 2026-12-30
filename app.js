@@ -269,6 +269,69 @@ function source(el,blob){
  if(blob)el.src=URL.createObjectURL(blob)
  el.hidden=!blob
 }
+const pendingAudio=new WeakMap()
+const pendingImages=new WeakMap()
+async function ensureLineAudio(l, signal){
+ if(l?.original)return l.original
+ if(!l?.originalUrl)return null
+ let task=pendingAudio.get(l)
+ if(!task){
+  task=fetch(l.originalUrl,{signal}).then(async res=>{
+   if(!res.ok)throw new Error('Could not load line audio.')
+   const type=l.originalType||res.headers.get('content-type')?.split(';')[0]||'audio/mpeg'
+   const blob=new Blob([await res.arrayBuffer()],{type})
+   l.original=blob
+   return blob
+  }).finally(()=>pendingAudio.delete(l))
+  pendingAudio.set(l,task)
+ }
+ return task
+}
+function ensureLineImage(l){
+ if(l?.image)return Promise.resolve(l.image)
+ if(!l?.imageUrl)return Promise.resolve(null)
+ let task=pendingImages.get(l)
+ if(!task){
+  task=fetch(l.imageUrl).then(async res=>{
+   if(!res.ok)return null
+   const type=l.imageType||res.headers.get('content-type')?.split(';')[0]||'image/png'
+   const blob=new Blob([await res.arrayBuffer()],{type})
+   l.image=blob
+   return blob
+  }).catch(()=>null).finally(()=>pendingImages.delete(l))
+  pendingImages.set(l,task)
+ }
+ return task
+}
+async function ensureLinesAudio(lines, signal, onProgress){
+ const missing=lines.filter(l=>!l.take&&!l.original&&l.originalUrl)
+ if(!missing.length)return
+ let cursor=0,done=0
+ onProgress?.(0,missing.length)
+ async function worker(){
+  while(cursor<missing.length){
+   signal?.throwIfAborted()
+   const item=missing[cursor++]
+   try{await ensureLineAudio(item,signal)}catch(e){if(signal?.aborted)throw e}
+   done++
+   onProgress?.(done,missing.length)
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(8,missing.length)},worker))
+}
+async function ensureAllMedia(lines, includeImages=false, signal){
+ await ensureLinesAudio(lines,signal)
+ if(!includeImages)return
+ const missing=lines.filter(l=>!l.image&&l.imageUrl)
+ let cursor=0
+ async function worker(){
+  while(cursor<missing.length){
+   signal?.throwIfAborted()
+   await ensureLineImage(missing[cursor++])
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(6,missing.length)},worker))
+}
 function showVisual(l){
  if(!l)return
  const hasLiveVideo=Boolean(activeVideo())
@@ -276,6 +339,11 @@ function showVisual(l){
  if(!$('scene').src&&!hasLiveVideo){
   $('scene').src='signal.svg'
   $('scene').hidden=false
+  if(l.imageUrl){
+   ensureLineImage(l).then(blob=>{
+    if(blob&&project&&line()===l&&!activeVideo())source($('scene'),blob)
+   })
+  }
  }
 }
 function canPlayVideo(el,type){
@@ -494,6 +562,11 @@ async function play(mode, fromStart = false){
   setPreviewLabel('Stop dub')
   status('Preparing dub…')
   try{
+   const activeTargets=lines.filter(l=>l.start+l.duration>startOffset)
+   await ensureLinesAudio(activeTargets,controller.signal,(done,total)=>{
+    if(token===version&&project===currentProject)status('Loading clips ('+done+'/'+total+')…')
+   })
+   if(token!==version||project!==currentProject)return
    mixHandle=await prepareMix(ctx,lines,backing,{
     startOffset,
     signal:controller.signal,
@@ -535,7 +608,19 @@ async function play(mode, fromStart = false){
   }
   return
  }
- const blob=mode==='take'?line().take:line().original
+ const currentCue=line()
+ let blob=mode==='take'?currentCue.take:currentCue.original
+ if(mode!=='take'&&!blob&&currentCue.originalUrl){
+  status('Loading clip…')
+  try{
+   blob=await ensureLineAudio(currentCue)
+  }catch(e){
+   if(token===version){halt();error(e)}
+   return
+  }
+  if(token!==version)return
+  if(currentCue===line()&&blob)peaks(blob,sharedAudioCtx).then(values=>{if(currentCue===line()&&blob===currentCue.original)draw('orig',values)}).catch(()=>{})
+ }
  if(!blob)return
  const audio=new Audio(URL.createObjectURL(blob))
  playing={mode,stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}}
@@ -579,7 +664,11 @@ async function capture(){
  let start, reference
  const live=[]
  try{
-  const {blob}=await record(line().duration,settings,level=>{
+  const recCue=line()
+  if($('hear-during').checked&&!recCue.original&&recCue.originalUrl){
+   ensureLineAudio(recCue).catch(()=>{})
+  }
+  const {blob}=await record(recCue.duration,settings,level=>{
    if(!start){
     start=performance.now()
     status('Recording…')
@@ -789,9 +878,24 @@ function download(blob,ext){
 }
 $('export').onclick=()=>{
  modal('Export','Unrecorded lines use the original voice in the mix.')
- action('Audio mix · WAV',async()=>download(await render(project.lines,project.backing),'.wav'))
- action('Session with takes · ZIP',async()=>download(await pack(project),'-session.zip'))
- action('Original pack · ZIP',async()=>download(await pack({...project,lines:project.lines.map(({take,offset,volume,...l})=>l)}),'.zip'))
+ action('Audio mix · WAV',async()=>{
+  status('Loading remaining clips…')
+  await ensureAllMedia(project.lines,false)
+  download(await render(project.lines,project.backing),'.wav')
+  status('')
+ })
+ action('Session with takes · ZIP',async()=>{
+  status('Loading pack media…')
+  await ensureAllMedia(project.lines,true)
+  download(await pack(project),'-session.zip')
+  status('')
+ })
+ action('Original pack · ZIP',async()=>{
+  status('Loading pack media…')
+  await ensureAllMedia(project.lines,true)
+  download(await pack({...project,lines:project.lines.map(({take,offset,volume,...l})=>l)}),'.zip')
+  status('')
+ })
  action('Dubbed video · WebM',async()=>{
   modal('Rendering video','Keep this tab visible until the video finishes.<progress max="100"></progress>')
   const controller=new AbortController()
@@ -799,6 +903,7 @@ $('export').onclick=()=>{
   $('modal').addEventListener('close',cancel)
   const bar=$('body').querySelector('progress')
   try{
+   await ensureAllMedia(project.lines,true,controller.signal)
    const mix=await render(project.lines,project.backing)
    controller.signal.throwIfAborted()
    download(await videoMix(project,mix,'signal.svg',n=>bar.value=n,controller.signal),'.webm')
@@ -818,9 +923,10 @@ document.addEventListener('keydown',e=>{
 const online=collaboration({
  project:()=>project,
  importPack:openImport,
+ loadGameBananaPack:(modId,fileId,options)=>gbBrowser.loadPack(modId,fileId,options),
  enter:current=>{
   closeLibrary()
-  soloProject=current
+  soloProject=project||null
   load({...current,lines:current.lines.map(({take,volume,offset,...line})=>line)})
  },
  leave:()=>{if(soloProject){load(soloProject);soloProject=null}},

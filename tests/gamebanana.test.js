@@ -438,3 +438,146 @@ test('VOICEMATH_GAMEBANANA_FILES restricts downloads when configured',async()=>{
     await rm(cacheDir,{recursive:true,force:true})
   }
 })
+
+function makeWav(seconds, sampleRate=8000) {
+  const samples = Math.floor(seconds * sampleRate)
+  const dataSize = samples * 2
+  const buf = Buffer.alloc(44 + dataSize)
+  buf.write('RIFF', 0, 'ascii')
+  buf.writeUInt32LE(36 + dataSize, 4)
+  buf.write('WAVE', 8, 'ascii')
+  buf.write('fmt ', 12, 'ascii')
+  buf.writeUInt32LE(16, 16)
+  buf.writeUInt16LE(1, 20)
+  buf.writeUInt16LE(1, 22)
+  buf.writeUInt32LE(sampleRate, 24)
+  buf.writeUInt32LE(sampleRate * 2, 28)
+  buf.writeUInt16LE(2, 32)
+  buf.writeUInt16LE(16, 34)
+  buf.write('data', 36, 'ascii')
+  buf.writeUInt32LE(dataSize, 40)
+  return buf
+}
+
+test('cue index extracts characters, WAV durations, backing size, and streams selected bundle',async()=>{
+  const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-index-'))
+  const wavAlex=makeWav(1.5)
+  const wavSam=makeWav(2.0)
+  const wavBed=makeWav(3.0)
+  const archive=zipSync({
+    'pack/_backing_track.wav':wavBed,
+    'pack/01_Alex.wav':wavAlex,
+    'pack/01_Alex.ini':strToU8('[data]\ncaption="[Alex] Hello"\ndub_timestamps=[0.5]\ndub_characters=["Alex"]'),
+    'pack/02_Sam.wav':wavSam,
+    'pack/02_Sam.ini':strToU8('[data]\ncaption="[Sam] Hi back"\ndub_timestamps=[2.5]\ndub_characters=["Sam"]')
+  })
+  const fetcher=async url=>{
+    const parsed=new URL(url)
+    if(parsed.pathname==='/apiv11/Mod/55/ProfilePage'){
+      return Response.json({
+        _sName:'Indexed Pack',_aGame:{_idRow:20674},_aCategory:{_idRow:44064},
+        _aFiles:[{_idRow:77,_sFile:'indexed.zip',_nFilesize:archive.byteLength}]
+      })
+    }
+    if(parsed.pathname==='/dl/77'){
+      return new Response(archive,{headers:{'Content-Type':'application/zip','Content-Length':String(archive.byteLength)}})
+    }
+    assert.fail('Unexpected URL '+url)
+  }
+  const server=studioServer({gameBananaOptions:{fetcher,cacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    const manifest=await (await fetch(base+'gamebanana/load',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modId:'55'})
+    })).json()
+    assert.equal(manifest.index.version,1)
+    assert.equal(manifest.index.cues.length,2)
+    assert.equal(manifest.index.cues[0].speaker,'Alex')
+    assert.equal(manifest.index.cues[0].duration,1.5)
+    assert.equal(manifest.index.cues[1].speaker,'Sam')
+    assert.equal(manifest.index.cues[1].duration,2)
+    assert.equal(manifest.index.backingSize,wavBed.byteLength)
+
+    const idxRes=await (await fetch(base+'gamebanana/index/55-77')).json()
+    assert.equal(idxRes.cueCount,2)
+    assert.deepEqual(idxRes.characters.map(c=>[c.name,c.lines,c.bytes]),[
+      ['Alex',1,wavAlex.byteLength],
+      ['Sam',1,wavSam.byteLength]
+    ])
+
+    const wanted=[manifest.index.backingIndex,manifest.index.cues[1].audioIndex]
+    const bundleRes=await fetch(base+'gamebanana/bundle/55-77',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({indices:wanted})
+    })
+    assert.equal(bundleRes.status,200)
+    const raw=Buffer.from(await bundleRes.arrayBuffer())
+    const received=new Map()
+    let offset=0
+    while(offset+8<=raw.byteLength){
+      const fileIndex=raw.readUInt32BE(offset)
+      const len=raw.readUInt32BE(offset+4)
+      offset+=8
+      received.set(fileIndex,raw.subarray(offset,offset+len))
+      offset+=len
+    }
+    assert.equal(offset,raw.byteLength)
+    assert.equal(received.size,2)
+    assert.ok(received.get(manifest.index.backingIndex).equals(wavBed))
+    assert.ok(received.get(manifest.index.cues[1].audioIndex).equals(wavSam))
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
+  }
+})
+
+test('presignGet produces AWS4 query URLs and role-first join works for GameBanana rooms',async()=>{
+  const { createR2Cache } = await import('../r2.js')
+  const r2=createR2Cache({
+    endpoint:'https://s3.us-west-004.backblazeb2.com',
+    bucket:'vm-test',accessKeyId:'key123',secretAccessKey:'secret456',direct:true
+  })
+  const signed=new URL(r2.presignGet('55-77',2,600))
+  assert.equal(signed.hostname,'s3.us-west-004.backblazeb2.com')
+  assert.equal(signed.pathname,'/vm-test/packs/55-77/2')
+  assert.equal(signed.searchParams.get('X-Amz-Algorithm'),'AWS4-HMAC-SHA256')
+  assert.equal(signed.searchParams.get('X-Amz-Expires'),'600')
+  assert.ok(/^[a-f0-9]{64}$/.test(signed.searchParams.get('X-Amz-Signature')))
+
+  const roomCacheDir=await mkdtemp(join(tmpdir(),'vm-room-'))
+  const server=studioServer({gameBananaOptions:{cacheDir:roomCacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    const post=(path,body,cookie='')=>fetch(base+path,{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},
+      body:JSON.stringify(body)
+    })
+    const hash='a'.repeat(64)
+    const gbCreate=await post('create',{name:'Host',pack:hash,packKey:'55-77',packName:'Indexed Pack',speakers:['Alex','Sam']})
+    const hostCookie=gbCreate.headers.get('set-cookie').split(';')[0]
+    const room=await gbCreate.json()
+    assert.equal(room.packKey,'55-77')
+
+    const info=await (await fetch(base+'room-info?code='+room.code)).json()
+    assert.equal(info.packKey,'55-77')
+    assert.equal(info.packName,'Indexed Pack')
+    assert.deepEqual(info.speakers,['Alex','Sam'])
+
+    const roleJoin=await post('join',{name:'Guest',code:room.code,roleFirst:true})
+    assert.equal(roleJoin.status,200)
+    const joined=await roleJoin.json()
+    assert.equal(joined.players.length,2)
+
+    const localCreate=await post('create',{name:'Host2',pack:'b'.repeat(64),speakers:['Pip']},hostCookie)
+    const localRoom=await localCreate.json()
+    assert.equal(localRoom.packKey,null)
+    const rejected=await post('join',{name:'Guest2',code:localRoom.code,roleFirst:true})
+    assert.equal(rejected.status,409)
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(roomCacheDir,{recursive:true,force:true})
+  }
+})

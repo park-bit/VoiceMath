@@ -1,4 +1,4 @@
-import { unpackFiles } from './packs.js'
+import { unpackFiles, isIgnoredPackAsset } from './packs.js'
 
 async function api(path, options, signal) {
   const response = await fetch('/api/gamebanana/' + path, { ...options, signal })
@@ -57,59 +57,277 @@ async function readStreamBytes(response, onChunk) {
   return merged
 }
 
-async function loadFromManifest(manifest, onProgress, signal) {
+async function readBundleStream(response, totalExpected, onBytes) {
+  if (!response.body?.getReader) {
+    const raw = new Uint8Array(await response.arrayBuffer())
+    onBytes?.(raw.byteLength)
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+    const out = new Map()
+    let offset = 0
+    while (offset + 8 <= raw.byteLength) {
+      const idx = view.getUint32(offset, false)
+      const len = view.getUint32(offset + 4, false)
+      offset += 8
+      out.set(idx, raw.subarray(offset, offset + len))
+      offset += len
+    }
+    return out
+  }
+  const reader = response.body.getReader()
+  const out = new Map()
+  let header = new Uint8Array(8)
+  let headerLen = 0
+  let currentIndex = -1
+  let currentSize = 0
+  let currentChunks = null
+  let currentRead = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    onBytes?.(value.byteLength)
+    let pos = 0
+    while (pos < value.byteLength) {
+      if (currentIndex < 0) {
+        const take = Math.min(8 - headerLen, value.byteLength - pos)
+        header.set(value.subarray(pos, pos + take), headerLen)
+        headerLen += take
+        pos += take
+        if (headerLen === 8) {
+          const dv = new DataView(header.buffer, header.byteOffset, 8)
+          currentIndex = dv.getUint32(0, false)
+          currentSize = dv.getUint32(4, false)
+          headerLen = 0
+          if (currentSize === 0) {
+            out.set(currentIndex, new Uint8Array(0))
+            currentIndex = -1
+          } else {
+            currentChunks = new Uint8Array(currentSize)
+            currentRead = 0
+          }
+        }
+      } else {
+        const take = Math.min(currentSize - currentRead, value.byteLength - pos)
+        currentChunks.set(value.subarray(pos, pos + take), currentRead)
+        currentRead += take
+        pos += take
+        if (currentRead === currentSize) {
+          out.set(currentIndex, currentChunks)
+          currentChunks = null
+          currentIndex = -1
+        }
+      }
+    }
+  }
+  if (currentIndex >= 0 || headerLen > 0) throw new Error('Incomplete pack stream from server.')
+  return out
+}
+
+async function decodeMissingDurations(lines, signal) {
+  const missing = lines.filter(line => line.durationEstimated && line.original)
+  if (!missing.length || !globalThis.OfflineAudioContext) return
+  const decoder = new OfflineAudioContext(1, 1, 44100)
+  let cursor = 0
+  async function worker() {
+    while (cursor < missing.length) {
+      signal?.throwIfAborted()
+      const line = missing[cursor++]
+      try {
+        const buffer = await decoder.decodeAudioData(await line.original.arrayBuffer())
+        if (Number.isFinite(buffer.duration) && buffer.duration > 0) {
+          line.duration = buffer.duration
+          line.durationEstimated = false
+        }
+      } catch {}
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, missing.length) }, worker))
+}
+
+function fileEndpoint(manifest, index) {
+  const entry = manifest.files[index]
+  if (typeof entry?.url === 'string' && entry.url.startsWith('https://')) return entry.url
+  return '/api/gamebanana/file/' + manifest.key + '/' + index
+}
+
+async function fetchSelectedFiles(manifest, indices, onProgress, signal, sourceLabel) {
+  const unique = [...new Set(indices.filter(i => Number.isInteger(i) && manifest.files[i]))]
+  const totalBytes = unique.reduce((sum, i) => sum + (manifest.files[i].size || 0), 0)
+  const startedAt = Date.now()
+  const blobs = new Map()
+  if (!unique.length) {
+    onProgress?.({ loadedBytes: 0, totalBytes: 0, done: 0, totalFiles: 0, startedAt, sourceLabel })
+    return blobs
+  }
+  const allDirect = unique.every(i => typeof manifest.files[i].url === 'string' && manifest.files[i].url.startsWith('https://'))
+  let loadedBytes = 0
+  let done = 0
+  if (allDirect) {
+    onProgress?.({ loadedBytes: 0, totalBytes, done: 0, totalFiles: unique.length, startedAt, sourceLabel })
+    let cursor = 0
+    async function worker() {
+      while (cursor < unique.length) {
+        const idx = unique[cursor++]
+        const meta = manifest.files[idx]
+        const response = await fetch(meta.url, { signal })
+        if (!response.ok) throw new Error('Could not load cached pack file from cloud storage.')
+        const bytes = await readStreamBytes(response, delta => {
+          loadedBytes += delta
+          onProgress?.({ loadedBytes, totalBytes, done, totalFiles: unique.length, startedAt, sourceLabel, currentFile: meta.name })
+        })
+        blobs.set(idx, bytes)
+        done++
+        onProgress?.({ loadedBytes, totalBytes, done, totalFiles: unique.length, startedAt, sourceLabel, currentFile: meta.name })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(8, unique.length) }, worker))
+    return blobs
+  }
+
+  const bundleTotal = totalBytes + unique.length * 8
+  onProgress?.({ loadedBytes: 0, totalBytes: bundleTotal, done: 0, totalFiles: unique.length, startedAt, sourceLabel })
+  const response = await api('bundle/' + manifest.key, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ indices: unique })
+  }, signal)
+  const bundled = await readBundleStream(response, bundleTotal, delta => {
+    loadedBytes += delta
+    onProgress?.({ loadedBytes, totalBytes: bundleTotal, done, totalFiles: unique.length, startedAt, sourceLabel })
+  })
+  onProgress?.({ loadedBytes: bundleTotal, totalBytes: bundleTotal, done: unique.length, totalFiles: unique.length, startedAt, sourceLabel })
+  return bundled
+}
+
+async function loadFromManifest(manifest, onProgress, signal, { characters = null } = {}) {
+  const fromDirect = manifest.files.some(file => typeof file.url === 'string' && file.url.startsWith('https://'))
+  const sourceLabel = fromDirect ? 'Cloud cache → Browser' : manifest.source === 'r2' ? 'Cloud cache (via server) → Browser' : 'Server cache → Browser'
+
+  if (manifest.index?.version === 1 && Array.isArray(manifest.index.cues) && manifest.index.cues.length) {
+    const idxData = manifest.index
+    const chosen = Array.isArray(characters) ? new Set(characters) : null
+    const needed = []
+    if (idxData.backingIndex !== null && idxData.backingIndex !== undefined) needed.push(idxData.backingIndex)
+    for (const cue of idxData.cues) {
+      const wanted = !chosen || chosen.has(cue.speaker || 'Voice')
+      if (!wanted) continue
+      if (cue.audioIndex !== null && cue.audioIndex !== undefined) needed.push(cue.audioIndex)
+      if (cue.takeIndex !== null && cue.takeIndex !== undefined) needed.push(cue.takeIndex)
+    }
+    const fetched = await fetchSelectedFiles(manifest, needed, onProgress, signal, sourceLabel)
+    const blobFor = (fileIndex, fallbackType) => {
+      if (fileIndex === null || fileIndex === undefined) return undefined
+      const bytes = fetched.get(fileIndex)
+      if (!bytes) return undefined
+      return new Blob([bytes], { type: manifest.files[fileIndex]?.type || fallbackType || 'application/octet-stream' })
+    }
+    const lines = idxData.cues.map(cue => {
+      const origBlob = blobFor(cue.audioIndex, cue.audioType)
+      const takeBlob = blobFor(cue.takeIndex, cue.takeType)
+      return {
+        start: cue.start,
+        duration: cue.duration,
+        durationEstimated: Boolean(cue.durationEstimated),
+        speaker: cue.speaker || 'Voice',
+        text: cue.text || '',
+        volume: Number.isFinite(cue.volume) ? cue.volume : 1,
+        offset: Number.isFinite(cue.offset) ? cue.offset : 0,
+        original: origBlob,
+        originalUrl: cue.audioIndex !== null && cue.audioIndex !== undefined ? fileEndpoint(manifest, cue.audioIndex) : undefined,
+        originalType: cue.audioType || undefined,
+        take: takeBlob,
+        imageUrl: cue.imageIndex !== null && cue.imageIndex !== undefined ? fileEndpoint(manifest, cue.imageIndex) : undefined,
+        imageType: cue.imageType || undefined
+      }
+    })
+    await decodeMissingDurations(lines, signal)
+    const project = {
+      id: 'gb-' + manifest.key,
+      packKey: manifest.key,
+      name: manifest.name,
+      lines,
+      backing: blobFor(idxData.backingIndex, 'audio/mpeg'),
+      videoUrl: idxData.videoIndex !== null && idxData.videoIndex !== undefined ? fileEndpoint(manifest, idxData.videoIndex) : undefined,
+      videoType: idxData.videoType || undefined
+    }
+    return project
+  }
+
   let streamedVideo = null
   const list = manifest.files.filter(file => {
-    const base = file.name.split('/').pop().toLowerCase()
-    if (/^_made by /i.test(base) || /^_icon\./i.test(base)) return false
+    if (isIgnoredPackAsset(file.name)) return false
     if (file.type?.startsWith('video/')) {
       if (!streamedVideo) {
         streamedVideo = {
-          url: (typeof file.url === 'string' && file.url.startsWith('https://'))
-            ? file.url
-            : '/api/gamebanana/file/' + manifest.key + '/' + file.index,
+          url: fileEndpoint(manifest, file.index),
           type: file.type,
           size: file.size || 0
         }
       }
       return false
     }
-    return true
+    return file.type?.startsWith('audio/') || file.type?.startsWith('image/') || /\.(txt|ini|json)$/i.test(file.name)
   })
+  const fetched = await fetchSelectedFiles(manifest, list.map(file => file.index), onProgress, signal, sourceLabel)
   const files = Object.create(null)
-  const totalBytes = list.reduce((sum, file) => sum + (file.size || 0), 0)
-  const fromR2 = list.some(file => typeof file.url === 'string' && file.url.startsWith('https://'))
-  const sourceLabel = fromR2 ? 'Cloud cache → Browser' : manifest.source === 'r2' ? 'Cloud cache (via server) → Browser' : 'Server cache → Browser'
-  const startedAt = Date.now()
-  let done = 0
-  let loadedBytes = 0
-  let cursor = 0
-  onProgress?.({ loadedBytes: 0, totalBytes, done: 0, totalFiles: list.length, startedAt, sourceLabel })
-  async function worker() {
-    while (cursor < list.length) {
-      const file = list[cursor++]
-      let response
-      if (typeof file.url === 'string' && file.url.startsWith('https://')) {
-        response = await fetch(file.url, { signal })
-        if (!response.ok) throw new Error('Could not load cached pack file from cloud storage.')
-      } else {
-        response = await api('file/' + manifest.key + '/' + file.index, {}, signal)
-      }
-      files[file.name] = await readStreamBytes(response, delta => {
-        loadedBytes += delta
-        onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, sourceLabel, currentFile: file.name })
-      })
-      done++
-      onProgress?.({ loadedBytes, totalBytes, done, totalFiles: list.length, startedAt, sourceLabel, currentFile: file.name })
-    }
+  for (const file of list) {
+    const bytes = fetched.get(file.index)
+    if (bytes) files[file.name] = bytes
   }
-  await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker))
   const project = await unpackFiles(files, manifest.name)
+  project.packKey = manifest.key
   if (streamedVideo && !project.video) {
     project.videoUrl = streamedVideo.url
     project.videoType = streamedVideo.type
   }
   return project
+}
+
+async function fetchManifestForPack(modId, fileId, { signal, onServerProgress } = {}) {
+  const start = await post('load', { ...(fileId ? { modId, fileId } : { modId }), async: true }, signal)
+  if (start.manifest) return start.manifest
+  if (start.progress) onServerProgress?.(start.progress)
+  while (!signal?.aborted) {
+    await wait(350, signal)
+    const progress = await (await api('progress/' + start.key, {}, signal)).json()
+    if (progress.stage === 'error') throw new Error(progress.error || 'Could not download pack on the server.')
+    if (progress.stage === 'ready') return progress.manifest
+    onServerProgress?.(progress)
+  }
+  return null
+}
+
+function buildCharSummary(characters, selectedSet, backingSize) {
+  let lines = 0
+  let bytes = backingSize || 0
+  for (const ch of characters) {
+    if (selectedSet.has(ch.name)) {
+      lines += ch.lines
+      bytes += ch.bytes || 0
+    }
+  }
+  return { lines, bytes }
+}
+
+function renderCharCheckboxes(container, characters, selectedSet, onChange) {
+  container.replaceChildren()
+  for (const ch of characters) {
+    const label = document.createElement('label')
+    label.className = 'gb-char-item'
+    const check = document.createElement('input')
+    check.type = 'checkbox'
+    check.checked = selectedSet.has(ch.name)
+    check.onchange = () => {
+      if (check.checked) selectedSet.add(ch.name)
+      else selectedSet.delete(ch.name)
+      onChange()
+    }
+    const name = document.createElement('span')
+    name.textContent = ch.name
+    const meta = document.createElement('small')
+    meta.textContent = ch.lines + (ch.lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(ch.bytes || 0)
+    label.append(check, name, meta)
+    container.append(label)
+  }
 }
 
 function wait(ms, signal) {
@@ -155,6 +373,12 @@ export function gameBananaBrowser(onImport) {
   const progTitle = document.getElementById('gb-prog-title')
   const progFile = document.getElementById('gb-prog-file')
   const progError = document.getElementById('gb-prog-error')
+  const charPicker = document.getElementById('gb-char-picker')
+  const charSummary = document.getElementById('gb-char-summary')
+  const charList = document.getElementById('gb-char-list')
+  const charAll = document.getElementById('gb-char-all')
+  const charNone = document.getElementById('gb-char-none')
+  const charLoad = document.getElementById('gb-char-load')
   const progBack = document.getElementById('gb-prog-back')
   const progCancel = document.getElementById('gb-prog-cancel')
   const barWrap = progressView.querySelector('.gb-bar')
@@ -378,11 +602,73 @@ export function gameBananaBrowser(onImport) {
             action.disabled = true
             action.textContent = 'Outside Dub Mode'
           } else {
+            let chosenChars = null
             action.textContent = file.cached ? 'Open in studio' : 'Load in studio'
-            action.onclick = () => openPack(listing.modId, file.id, null, { modName: listing.name, fileName: file.name })
+            action.onclick = () => openPack(listing.modId, file.id, null, {
+              modName: listing.name,
+              fileName: file.name,
+              characters: chosenChars
+            })
+            row.append(meta, action)
+            if (file.cached) {
+              const charsBox = document.createElement('div')
+              charsBox.className = 'gb-file-chars'
+              charsBox.hidden = true
+              row.append(charsBox)
+              const packKey = listing.modId + '-' + file.id
+              api('index/' + packKey, {}, signal)
+                .then(r => r.json())
+                .then(idx => {
+                  if (signal.aborted || !Array.isArray(idx.characters) || idx.characters.length <= 1) return
+                  const selected = new Set(idx.characters.map(c => c.name))
+                  const head = document.createElement('div')
+                  head.className = 'gb-char-head'
+                  const titleWrap = document.createElement('div')
+                  const labelEl = document.createElement('strong')
+                  labelEl.textContent = 'Characters to load'
+                  const sumEl = document.createElement('span')
+                  titleWrap.append(labelEl, sumEl)
+                  const quick = document.createElement('div')
+                  quick.className = 'gb-char-quick'
+                  const allBtn = document.createElement('button')
+                  allBtn.type = 'button'
+                  allBtn.className = 'text-link'
+                  allBtn.textContent = 'All'
+                  const noneBtn = document.createElement('button')
+                  noneBtn.type = 'button'
+                  noneBtn.className = 'text-link'
+                  noneBtn.textContent = 'None'
+                  quick.append(allBtn, noneBtn)
+                  head.append(titleWrap, quick)
+                  const listEl = document.createElement('div')
+                  listEl.className = 'gb-char-list'
+                  const refreshSummary = () => {
+                    const { lines, bytes } = buildCharSummary(idx.characters, selected, idx.backingSize)
+                    const allSelected = selected.size === idx.characters.length
+                    chosenChars = allSelected ? null : [...selected]
+                    const backingNote = idx.backingSize ? ' (incl. ' + formatSize(idx.backingSize) + ' backing)' : ''
+                    sumEl.textContent = lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
+                    action.textContent = 'Open in studio (' + formatSize(bytes) + ')'
+                  }
+                  allBtn.onclick = () => {
+                    for (const ch of idx.characters) selected.add(ch.name)
+                    renderCharCheckboxes(listEl, idx.characters, selected, refreshSummary)
+                    refreshSummary()
+                  }
+                  noneBtn.onclick = () => {
+                    selected.clear()
+                    renderCharCheckboxes(listEl, idx.characters, selected, refreshSummary)
+                    refreshSummary()
+                  }
+                  renderCharCheckboxes(listEl, idx.characters, selected, refreshSummary)
+                  refreshSummary()
+                  charsBox.append(head, listEl)
+                  charsBox.hidden = false
+                })
+                .catch(() => {})
+            }
           }
-          row.append(meta, action)
-          detailFiles.append(row)
+          if (!row.parentElement) detailFiles.append(row)
         }
       }
       status.textContent = ''
@@ -513,6 +799,56 @@ export function gameBananaBrowser(onImport) {
     return controller.signal
   }
 
+  function promptCharacters(manifest, signal) {
+    const characters = manifest.index?.characters || []
+    const backingSize = manifest.index?.backingSize || 0
+    return new Promise((resolve, reject) => {
+      const selected = new Set(characters.map(c => c.name))
+      const updateSummary = () => {
+        const { lines, bytes } = buildCharSummary(characters, selected, backingSize)
+        const backingNote = backingSize ? ' (incl. ' + formatSize(backingSize) + ' backing)' : ''
+        charSummary.textContent = lines + (lines === 1 ? ' line' : ' lines') + ' · ' + formatSize(bytes) + backingNote
+        charLoad.textContent = 'Load in studio (' + formatSize(bytes) + ')'
+      }
+      renderCharCheckboxes(charList, characters, selected, updateSummary)
+      updateSummary()
+      charAll.onclick = () => {
+        for (const ch of characters) selected.add(ch.name)
+        renderCharCheckboxes(charList, characters, selected, updateSummary)
+        updateSummary()
+      }
+      charNone.onclick = () => {
+        selected.clear()
+        renderCharCheckboxes(charList, characters, selected, updateSummary)
+        updateSummary()
+      }
+      const cleanup = () => {
+        charPicker.hidden = true
+        charLoad.onclick = null
+        signal.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        cleanup()
+        reject(new DOMException('Cancelled.', 'AbortError'))
+      }
+      charLoad.onclick = () => {
+        const allSelected = selected.size === characters.length
+        cleanup()
+        resolve(allSelected ? null : [...selected])
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      charPicker.hidden = false
+      setSteps('browser', ['download', 'extract'])
+      setBar(100, false)
+      statStage.textContent = 'Choose characters'
+      statPct.textContent = 'Ready'
+      statBytes.textContent = formatSize(manifest.index?.totalAudioBytes + backingSize)
+      statSpeed.textContent = 'Waiting for selection'
+      statFiles.textContent = String(manifest.files?.length || 0)
+      status.textContent = 'Pick which characters to download before opening the studio.'
+    })
+  }
+
   async function openPack(modId, fileId, card, meta = {}) {
     const signal = resetAbort()
     hasActiveJob = true
@@ -520,34 +856,26 @@ export function gameBananaBrowser(onImport) {
     progTitle.textContent = meta.modName || 'Loading pack'
     progFile.textContent = meta.fileName || ''
     progError.hidden = true
+    charPicker.hidden = true
     setSteps('download', [])
     setBar(0, true)
     statStage.textContent = 'Starting download on server'
-    statPct.textContent = '—'
-    statBytes.textContent = '—'
-    statSpeed.textContent = '—'
+    statPct.textContent = '-'
+    statBytes.textContent = '-'
+    statSpeed.textContent = '-'
     statSource.textContent = 'gamebanana.com → Server'
-    statFiles.textContent = '—'
+    statFiles.textContent = '-'
     showMode('progress')
     try {
-      const start = await post('load', { ...(fileId ? { modId, fileId } : { modId }), async: true }, signal)
-      let manifest = start.manifest
-      if (!manifest) {
-        if (start.progress) renderServerProgress(start.progress)
-        while (!signal.aborted) {
-          await wait(350, signal)
-          const progress = await (await api('progress/' + start.key, {}, signal)).json()
-          if (progress.stage === 'error') throw new Error(progress.error || 'Could not download pack on the server.')
-          if (progress.stage === 'ready') {
-            manifest = progress.manifest
-            break
-          }
-          renderServerProgress(progress)
-        }
-      }
+      const manifest = await fetchManifestForPack(modId, fileId, { signal, onServerProgress: renderServerProgress })
       if (!manifest || signal.aborted) return
       progTitle.textContent = manifest.name
-      const project = await loadFromManifest(manifest, renderBrowserProgress, signal)
+      let selectedCharacters = Array.isArray(meta.characters) ? meta.characters : null
+      if (selectedCharacters === null && meta.characters !== 'all' && manifest.index?.characters?.length > 1 && !meta.skipPicker) {
+        selectedCharacters = await promptCharacters(manifest, signal)
+      }
+      if (signal.aborted) return
+      const project = await loadFromManifest(manifest, renderBrowserProgress, signal, { characters: selectedCharacters })
       if (!signal.aborted) {
         setSteps('', ['download', 'extract', 'browser'])
         setBar(100, false)
@@ -559,6 +887,7 @@ export function gameBananaBrowser(onImport) {
       }
     } catch (error) {
       if (!signal.aborted) {
+        charPicker.hidden = true
         progError.textContent = error.message
         progError.hidden = false
         statStage.textContent = 'Failed'
@@ -660,6 +989,11 @@ export function gameBananaBrowser(onImport) {
     },
     close() {
       if (isPacksPath()) navigate('/')
+    },
+    async loadPack(modId, fileId, { characters = null, onProgress, onServerProgress, signal } = {}) {
+      const manifest = await fetchManifestForPack(modId, fileId, { signal, onServerProgress })
+      if (!manifest || signal?.aborted) return null
+      return loadFromManifest(manifest, onProgress, signal, { characters })
     }
   }
 }
