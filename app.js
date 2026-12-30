@@ -74,6 +74,7 @@ let ogvPlayer=null
 let ogvBlobUrl=null
 let ogvReady=false
 let ogvLoaderPromise=null
+let getPlaybackTime=null
 function loadOgv(){
  if(globalThis.ogvjs)return Promise.resolve(globalThis.ogvjs)
  if(ogvLoaderPromise)return ogvLoaderPromise
@@ -109,6 +110,7 @@ async function mountOgv(data){
  const src=data.video?URL.createObjectURL(data.video):data.videoUrl
  if(!src)return
  if(data.video)ogvBlobUrl=src
+ $('monitor-status').textContent='Loading video…'
  try{
   const ogv=await loadOgv()
   if(project!==targetProject){destroyOgv();return}
@@ -119,13 +121,20 @@ async function mountOgv(data){
    if(project!==targetProject||ogvPlayer!==player)return
    ogvReady=true
    player.style.display='block'
+   player.style.width='100%'
+   player.style.height='100%'
    source($('scene'),null)
-   player.currentTime=line().start
+   $('monitor-status').textContent='Video ready · '+player.videoWidth+'×'+player.videoHeight
+   player.currentTime=getPlaybackTime?getPlaybackTime():line().start
+   if(getPlaybackTime)Promise.resolve(player.play()).catch(()=>{})
   })
   player.addEventListener('error',()=>{
    if(project!==targetProject||ogvPlayer!==player)return
    destroyOgv()
-   if(project)showVisual(line())
+   if(project){
+    showVisual(line())
+    $('monitor-status').textContent='Scene images (video unavailable — re-open pack from Browse packs)'
+   }
   })
   $('screen').insertBefore(player,$('counter'))
   ogvPlayer=player
@@ -133,6 +142,7 @@ async function mountOgv(data){
   player.load()
  }catch{
   destroyOgv()
+  if(project===targetProject)$('monitor-status').textContent='Scene images (video decoder unavailable)'
  }
 }
 function source(el,blob){
@@ -159,17 +169,24 @@ function fallbackToImages(){
  if(!videoOk)return
  videoOk=false
  source(movie,null)
- if(project)showVisual(line())
+ if(project){
+  showVisual(line())
+  $('monitor-status').textContent='Scene images (unsupported video format)'
+ }
 }
 movie.onerror=fallbackToImages
-movie.onloadedmetadata=()=>{if(movie.videoWidth===0)fallbackToImages()}
+movie.onloadedmetadata=()=>{
+ if(movie.videoWidth===0)fallbackToImages()
+ else $('monitor-status').textContent='Video ready · '+movie.videoWidth+'×'+movie.videoHeight
+}
 function load(data){
  halt()
  destroyOgv()
  project=data
  project.id??=crypto.randomUUID()
+ document.body.classList.add('has-pack')
  $('pack-name').textContent=data.name
- $('monitor-status').textContent='Pack loaded'
+ $('monitor-status').textContent=data.video||data.videoUrl?'Loading video…':'Scene images'
  $('empty-screen').hidden=true
  for(const id of ['order','counter','full'])$(id).hidden=false
  $('tag').hidden=data.id!=='demo'
@@ -181,6 +198,7 @@ function load(data){
  select(0)
  const needsOgv=location.protocol!=='file:'&&!videoOk&&(data.video?.type==='video/ogg'||(data.videoUrl&&data.videoType==='video/ogg'))
  if(needsOgv)mountOgv(data)
+ else if(!videoOk&&(data.video||data.videoUrl))$('monitor-status').textContent='Scene images (re-open pack from Browse packs for video)'
  save()
 }
 function cueOrder(){
@@ -239,7 +257,7 @@ function update(){
  $('prev').disabled=position<=0
  $('next').disabled=position>=order.length-1
  $('record').disabled=!recording&&!online.canRecord(index)
- for(const id of ['nav-packs','browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
+ for(const id of ['nav-packs','switch-pack','browse-gb','library-gb','upload','upload-footer','library','maker','make-link'])$(id).disabled=online.active()
 }
 function draw(id,values){
  $(id).setAttribute('d',values.map((v,i)=>{
@@ -284,6 +302,7 @@ function setPreviewLabel(label){
 function halt(){
  version++
  cancelAnimationFrame(frame)
+ getPlaybackTime=null
  const v=activeVideo()
  if(v)v.pause()
  movie.pause()
@@ -332,6 +351,7 @@ async function play(mode, fromStart = false){
    display(startIndex)
    if(fromStart&&lines[0].start>0)$('caption').textContent=''
    status('Playing dub from line '+(startIndex+1)+'…')
+   getPlaybackTime=()=>mixHandle.currentTime()
    const v=activeVideo()
    if(v){v.currentTime=startOffset;Promise.resolve(v.play()).catch(()=>{})}
    function tick(){
@@ -355,6 +375,7 @@ async function play(mode, fromStart = false){
  playing={mode,stop:()=>{audio.pause();URL.revokeObjectURL(audio.src)}}
  audio.onended=()=>{if(token===version)halt()}
  audio.onerror=()=>{if(token===version){halt();status('Unable to play this audio format.')}}
+ getPlaybackTime=()=>line().start+audio.currentTime
  const v=activeVideo()
  if(v){v.currentTime=line().start;Promise.resolve(v.play()).catch(()=>{})}
  await audio.play()
@@ -464,6 +485,7 @@ function openImport(){
  }
 }
 $('upload').onclick=openImport
+$('switch-pack').onclick=()=>{if(serverMode)gbBrowser.open();else openImport()}
 $('upload-footer').onclick=openImport
 $('demo').onclick=async()=>{if(!online.active())load(await demo())}
 async function importFile(file){

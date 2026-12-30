@@ -37,11 +37,15 @@
 <small>Multiplayer mode</small><h2>Dub together</h2>
 <button id="coop-open">Open multiplayer <span aria-hidden="true">→</span></button>
 </section>
-<div id="order" hidden><span>Recording order</span>
+<div id="order" hidden>
+<div class="order-pack"><strong id="pack-name"></strong><span id="count"></span></div>
+<div class="order-controls">
+<span class="order-label">Order</span>
 <button id="video-order" aria-pressed="true">Video order</button>
 <button id="cast-order" aria-pressed="false">By character</button>
 <select id="cast-filter" aria-label="Filter by character" hidden></select>
-<span id="pack-name"></span><span id="count"></span>
+<button id="switch-pack" class="box" type="button">Change pack</button>
+</div>
 </div>
 <section class="panel monitor">
 <div id="screen">
@@ -64,23 +68,26 @@
 <aside class="panel transport">
 <div class="summary"><small id="clip-status">00/0</small><div id="track"><div></div></div></div>
 <div class="controls">
-<button id="hear" class="box"><i data-i="play"></i>Hear clip</button>
 <button id="record" class="box"><i data-i="mic"></i><b>Start recording</b><kbd>R</kbd></button>
-<button id="take" class="box"><i data-i="play"></i>Play recording</button>
+<div class="row pair">
+<button id="hear" class="box"><i data-i="play"></i>Hear clip</button>
+<button id="take" class="box"><i data-i="play"></i>Play take</button>
+</div>
 <div class="row clip-navigation">
 <button id="prev" class="box" aria-label="Previous line"><i data-i="left"></i></button>
 <button id="next" class="box" aria-label="Next line">Next clip <i data-i="right"></i></button>
 </div>
 <button id="preview" class="box"><i data-i="play"></i>Watch dub</button>
 <button id="preview-start" class="box" hidden>From line 1</button>
-<button id="mic" class="box"><i data-i="settings"></i>Mic settings</button>
+<div class="row pair">
+<button id="mic" class="box"><i data-i="settings"></i>Mic</button>
 <button id="export" class="box"><i data-i="down"></i>Export</button>
-<label class="toggle"><input id="hear-during" type="checkbox"> Play original audio during recording</label>
+</div>
+<label class="toggle"><input id="hear-during" type="checkbox"> Play original while recording</label>
 </div>
 </aside>
 <section class="pack-list">
-<h2>Your packs</h2>
-<button id="upload-footer" class="box"><i data-i="up"></i>Upload pack ZIP</button>
+<div class="lines-head"><h2>Lines</h2><button id="upload-footer" class="box"><i data-i="up"></i>Upload ZIP</button></div>
 <div id="lines"></div>
 </section>
 </div>
