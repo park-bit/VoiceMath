@@ -3,129 +3,145 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VoiceMath — Voice recording and dubbing</title>
-<meta name="theme-color" content="#11111b">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c2adff'/%3E%3Cpath d='M6 18v-4m5 8V10m5 15V7m5 15V10m5 8v-4' stroke='%2321173c' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#071923">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%2210%22 fill=%22%23263a5c%22/%3E%3Cpath d=%22M7 18v-4m4.5 8V10m4.5 15V7m4.5 14V11m4.5 7v-4%22 stroke=%22%23f7dc7e%22 stroke-width=%222.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
 <base href="/"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="maker.css">
 </head><body>
-<header><nav>
-<button id="studio" class="wordmark" aria-label="VoiceMath home"><i data-i="logo"></i><strong>Voice<span>Math</span></strong></button>
-<button id="nav-packs" hidden>Browse packs</button>
+<div class="studio"><canvas id="ambient" width="32" height="18" aria-hidden="true"></canvas>
+<div class="ambient-veil" aria-hidden="true"></div>
+<header class="topbar">
+<nav aria-label="Main">
+<button id="studio" class="wordmark" aria-label="VoiceMath home"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-audio-lines" aria-hidden="true"><path d="M2 10v3"></path><path d="M6 6v11"></path><path d="M10 3v18"></path><path d="M14 8v7"></path><path d="M18 5v13"></path><path d="M22 10v3"></path></svg>
+<span>VoiceMath</span></button>
+<div class="nav-group"><button id="nav-packs" hidden>Browse packs</button>
+<button id="library">My packs</button>
+<button id="recordings">Recordings</button>
 <button id="rooms" hidden>Multiplayer</button>
-<button id="maker"><i data-i="film"></i>Dub pack maker</button>
-<button id="help">How to play</button>
-<input id="file" type="file" accept=".zip" hidden>
-</nav></header>
-<div class="rail" aria-label="Library">
-<button id="library" aria-label="Packs" title="Packs"><i data-i="library"></i></button>
-<button id="recordings" aria-label="Recordings" title="Recordings"><i data-i="studio"></i></button>
-<button id="room-library" aria-label="Rooms" title="Rooms" hidden>♧</button>
 </div>
-<aside id="library-drawer" hidden aria-labelledby="library-title">
-<div class="library-heading"><h2 id="library-title">Packs</h2><button id="library-close" aria-label="Close library">×</button></div>
-<div class="library-search"><input id="library-filter" type="search" aria-label="Filter by pack name" placeholder="Filter packs"><button id="library-gb" class="box" hidden>GameBanana</button><button id="library-upload" class="box">Upload</button></div>
+<button id="help">How to play</button>
+<button id="maker" class="primary"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-film" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M7 3v18"></path><path d="M3 7.5h4"></path><path d="M3 12h18"></path><path d="M3 16.5h4"></path><path d="M17 3v18"></path><path d="M17 7.5h4"></path><path d="M17 16.5h4"></path></svg>
+<span>Make a pack</span></button>
+<input id="file" type="file" accept=".zip" aria-label="Pack ZIP file" hidden/></nav>
+</header>
+<aside id="library-drawer" class="glass" hidden aria-labelledby="library-title">
+<div class="library-heading"><h2 id="library-title">Packs</h2>
+<button id="library-close" class="icon-button" aria-label="Close library"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+</div>
+<div class="library-search"><input id="library-filter" type="search" aria-label="Filter by pack name" placeholder="Filter packs"/><button id="library-gb" class="box" hidden>Browse</button>
+<button id="library-upload" class="box">Upload</button>
+</div>
 <div id="library-items"></div>
 </aside>
 <main>
-<div class="layout">
-<section class="introduction">
-<h1>Dubbing studio</h1>
-<p>Load a voice pack, record each line, then play back the finished dub. Record solo or split the lines with friends.</p>
-<p>Import a ZIP to begin, or <button class="text-link" id="make-link">make a pack from a video</button>.</p>
-<button id="guide" class="box">Troubleshooting ↓</button>
-</section>
-<section id="coop" class="coop" hidden>
-<small>Multiplayer mode</small><h2>Dub together</h2>
-<button id="coop-open">Open multiplayer <span aria-hidden="true">→</span></button>
-</section>
-<div id="order" hidden>
-<div class="order-pack"><strong id="pack-name"></strong><span id="count"></span></div>
-<div class="order-controls">
-<span class="order-label">Order</span>
-<button id="video-order" aria-pressed="true">Video order</button>
-<button id="cast-order" aria-pressed="false">By character</button>
-<select id="cast-filter" aria-label="Filter by character" hidden></select>
-<button id="switch-pack" class="box" type="button">Change pack</button>
+<section class="welcome">
+<div class="welcome-copy"><h1>Put your voice in the scene</h1>
+<p>Load a voice pack, record each line, then play back the finished dub. Go solo or split the lines with friends.</p>
+<div id="empty-screen"><button id="browse-gb" class="primary large" hidden>Browse voice packs<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg></button>
+<button id="upload" class="box large"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-upload" aria-hidden="true"><path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>Import a pack ZIP</button>
 </div>
+<p class="welcome-more">Or <button class="text-link" id="make-link">make a pack from a video</button>.</p>
 </div>
-<section class="panel monitor">
-<div id="screen">
-<img id="scene" alt=""><video id="movie" muted playsinline hidden></video>
-<small id="counter"></small><button id="full" aria-label="Fullscreen"><i data-i="full"></i></button>
+<button id="demo" class="demo glass"><img id="demo-art" alt="A fox in headphones watching a lighthouse at sunset"/><span class="demo-line">Can you hear me up there?</span><span class="demo-info"><span><strong>Sunset Signal</strong><small>Sample pack, 6 lines for Milo and Pip</small></span><span class="demo-play"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></svg>Try it</span></span></button>
+<ol class="steps glass">
+<li><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></svg>
+<div><strong>Listen</strong><p>Hear the original line in its scene.</p>
+</div>
+</li>
+<li><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mic" aria-hidden="true"><path d="M12 19v3"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><rect x="9" y="2" width="6" height="13" rx="3"></rect></svg>
+<div><strong>Record</strong><p>Say it your way. The mic stops with the cue.</p>
+</div>
+</li>
+<li><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clapperboard" aria-hidden="true"><path d="m12.296 3.464 3.02 3.956"></path><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z"></path><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="m6.18 5.276 3.1 3.899"></path></svg>
+<div><strong>Watch</strong><p>Play the scene back with your voice in it.</p>
+</div>
+</li>
+</ol>
+<section id="coop" class="coop glass" hidden>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-users" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><path d="M16 3.128a4 4 0 0 1 0 7.744"></path><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><circle cx="9" cy="7" r="4"></circle></svg>
+<div><h2>Dub together</h2>
+<p>Share a room code and give everyone their own characters.</p>
+</div>
+<button id="coop-open" class="box">Open multiplayer</button>
+</section>
+<button id="guide" class="text-link">Need help recording?</button>
+</section>
+<div class="workbench"><section class="stage glass" aria-label="Scene">
+<div id="screen"><img id="scene" alt="" hidden/><video id="movie" muted playsinline hidden></video><small id="counter" hidden></small><button id="full" class="icon-button" aria-label="Fullscreen" hidden><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-maximize" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"></path><path d="M21 8V5a2 2 0 0 0-2-2h-3"></path><path d="M3 16v3a2 2 0 0 0 2 2h3"></path><path d="M16 21h3a2 2 0 0 0 2-2v-3"></path></svg></button>
 <div id="caption"></div>
-<div id="empty-screen"><small>No signal / No pack loaded</small>
-<button id="browse-gb" class="box" hidden>Browse GameBanana packs</button>
-<button id="upload" class="box">Import a pack ZIP</button>
-<button id="demo" class="text-link">Try the sample pack</button></div>
 </div>
-<div id="timeline" hidden role="slider" aria-label="Timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"><div id="timeline-buffered"></div><div id="timeline-fill"></div><div id="timeline-cues"></div></div>
-<div class="readout"><span id="monitor-status">Waiting for a pack</span><span class="readout-right"><span id="timeline-time"></span><button id="reload-video" type="button" class="text-link" hidden>Retry video</button><span id="tag" hidden>DEMO PACK</span></span></div>
+<div id="timeline" hidden role="slider" aria-label="Timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"><div id="timeline-buffered"></div>
+<div id="timeline-fill"></div>
+<div id="timeline-cues"></div>
+</div>
+<div class="readout"><span id="monitor-status">Waiting for a pack</span><span class="readout-right"><button id="reload-video" type="button" class="text-link" hidden>Retry video</button>
+<span id="tag" hidden>Sample pack</span><span id="timeline-time"></span></span></div>
 </section>
-<div class="deck">
-<div class="row labels"><b>Overlap waveform</b><span>Original</span><span>Your take</span><time></time></div>
-<div id="wave"><svg viewBox="0 0 720 70" preserveAspectRatio="none"><path id="orig"/><path id="dub"/></svg><div id="cursor"></div></div>
-<div class="row mix"><button id="adjust"><i data-i="sliders"></i>Volume and recording timing</button><span id="status" role="status"></span></div>
+<section class="dock glass" aria-label="Recording controls">
+<div class="wave-head"><span class="key-original">Original</span><span class="key-take">Your take</span><button id="adjust" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sliders-horizontal" aria-hidden="true"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></svg>Volume and timing</button>
+<time></time></div>
+<div id="wave"><svg viewBox="0 0 720 70" preserveAspectRatio="none" aria-hidden="true"><path id="orig"></path><path id="dub"></path></svg>
+<div id="cursor"></div>
 </div>
-<aside class="panel transport">
-<div class="summary"><small id="clip-status">00/0</small><div id="track"><div></div></div></div>
-<div class="controls">
-<button id="record" class="box"><i data-i="mic"></i><b>Start recording</b><kbd>R</kbd></button>
-<div class="row pair">
-<button id="hear" class="box"><i data-i="play"></i>Hear clip</button>
-<button id="take" class="box"><i data-i="play"></i>Play take</button>
+<div class="controls"><div class="controls-side"><button id="hear" class="box"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-headphones" aria-hidden="true"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"></path></svg>Hear line</button>
+<button id="take" class="box"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></svg>Play take</button>
 </div>
-<div class="row clip-navigation">
-<button id="prev" class="box" aria-label="Previous line"><i data-i="left"></i></button>
-<button id="next" class="box" aria-label="Next line">Next clip <i data-i="right"></i></button>
+<div class="controls-main"><button id="prev" class="icon-button" aria-label="Previous line"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-left" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+<button id="record"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mic" aria-hidden="true"><path d="M12 19v3"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><rect x="9" y="2" width="6" height="13" rx="3"></rect></svg>
+<b>Start recording</b><kbd>R</kbd></button>
+<button id="next" class="icon-button" aria-label="Next line"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
 </div>
-<button id="preview" class="box"><i data-i="play"></i>Watch dub</button>
-<button id="preview-start" class="box" hidden>From line 1</button>
-<div class="row pair">
-<button id="mic" class="box"><i data-i="settings"></i>Mic</button>
-<button id="export" class="box"><i data-i="down"></i>Export</button>
+<div class="controls-side end"><button id="preview-start" class="box" hidden>From line 1</button>
+<button id="preview" class="primary"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clapperboard" aria-hidden="true"><path d="m12.296 3.464 3.02 3.956"></path><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z"></path><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="m6.18 5.276 3.1 3.899"></path></svg>Watch dub</button>
 </div>
-<label class="toggle"><input id="hear-during" type="checkbox"> Play original while recording</label>
 </div>
-</aside>
-<section class="pack-list">
-<div class="lines-head"><h2>Lines</h2><button id="upload-footer" class="box"><i data-i="up"></i>Upload ZIP</button></div>
+<div class="dock-foot"><label class="toggle"><input id="hear-during" type="checkbox"/>Play original while recording</label>
+<button id="mic" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mic" aria-hidden="true"><path d="M12 19v3"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><rect x="9" y="2" width="6" height="13" rx="3"></rect></svg>Microphone</button>
+<button id="export" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download" aria-hidden="true"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></svg>Export</button>
+</div>
+</section>
+<section class="script glass" aria-label="Script">
+<div id="order" hidden><div class="order-pack"><strong id="pack-name"></strong><button id="switch-pack" class="quiet" type="button">Change pack</button>
+</div>
+<div class="summary"><span id="count"></span><div id="track"><div></div>
+</div>
+<small id="clip-status">00/0</small></div>
+<div class="order-controls"><button id="video-order" aria-pressed="true">Video order</button>
+<button id="cast-order" aria-pressed="false">By character</button>
+</div>
+<select id="cast-filter" aria-label="Filter by character" hidden></select>
+</div>
 <div id="lines"></div>
+<button id="upload-footer" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-upload" aria-hidden="true"><path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>Upload another ZIP</button>
 </section>
 </div>
 </main>
 <section id="packs-page" hidden aria-labelledby="gb-title">
-<div class="packs-header">
-<div>
-<button id="gb-back-studio" type="button" class="text-link">← Back to studio</button>
-<h1 id="gb-title">GameBanana Dub Mode</h1>
-<p class="gb-sub">Connected to <a href="https://gamebanana.com/mods/cats/44064" target="_blank" rel="noopener">Dub Mode mods</a>. Packs download directly on the server.</p>
+<div class="packs-header"><div><button id="gb-back-studio" type="button" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-left" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>Back to studio</button>
+<h1 id="gb-title">Voice packs</h1>
+<p class="gb-sub">Scenes shared in <a href="https://gamebanana.com/mods/cats/44064" target="_blank" rel="noopener">GameBanana Dub Mode</a>.</p>
 </div>
-<form id="gb-search">
-<input name="q" type="search" aria-label="Search GameBanana packs" placeholder="Search packs">
-<select name="sort" aria-label="Sort packs">
-<option value="new">Newest</option>
+<form id="gb-search" class="glass">
+<input type="search" aria-label="Search GameBanana packs" placeholder="Search packs" name="q"/><select name="sort" aria-label="Sort packs"><option value="new">Newest</option>
 <option value="downloads">Most downloaded</option>
 <option value="likes">Most liked</option>
 <option value="views">Most viewed</option>
 <option value="updated">Recently updated</option>
 <option value="oldest">Oldest</option>
 </select>
-<button class="box">Search</button>
+<button class="primary">Search</button>
 </form>
 </div>
-<div class="gb-status-row"><p id="gb-status" role="status"></p><button id="gb-show-progress" type="button" class="box" hidden>View progress</button><button id="gb-cancel" type="button" class="box" hidden>Cancel</button></div>
+<div class="gb-status-row glass"><p id="gb-status" role="status"></p>
+<button id="gb-show-progress" type="button" class="box" hidden>View progress</button>
+<button id="gb-cancel" type="button" class="box" hidden>Cancel</button>
+</div>
 <div id="gb-files" hidden></div>
-<article id="gb-detail" hidden aria-live="polite">
-<div class="gb-detail-top">
-<button id="gb-detail-back" type="button" class="text-link">← Back to packs</button>
-<a id="gb-detail-link" class="box" target="_blank" rel="noopener">Open on GameBanana ↗</a>
+<article id="gb-detail" class="glass" hidden aria-live="polite">
+<div class="gb-detail-top"><button id="gb-detail-back" type="button" class="quiet"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-left" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>All packs</button>
+<a id="gb-detail-link" class="box" target="_blank" rel="noopener">Open on GameBanana</a></div>
+<div class="gb-detail-hero"><div class="gb-detail-media"><img id="gb-detail-img" alt="" hidden/><div id="gb-detail-thumbs" hidden></div>
 </div>
-<div class="gb-detail-hero">
-<div class="gb-detail-media">
-<img id="gb-detail-img" alt="">
-<div id="gb-detail-thumbs" hidden></div>
-</div>
-<div class="gb-detail-info">
-<h2 id="gb-detail-title"></h2>
+<div class="gb-detail-info"><h2 id="gb-detail-title"></h2>
 <p id="gb-detail-meta"></p>
 <dl class="gb-detail-stats">
 <div><dt>Views</dt><dd id="gb-d-views">0</dd></div>
@@ -141,59 +157,74 @@
 <div id="gb-detail-files"></div>
 </section>
 </article>
-<section id="gb-progress" hidden aria-live="polite">
+<section id="gb-progress" class="glass" hidden aria-live="polite">
 <div class="gb-prog-head"><strong id="gb-prog-title"></strong><span id="gb-prog-file"></span></div>
 <ol class="gb-steps">
-<li data-step="download">1. Download on server</li>
-<li data-step="extract">2. Extract files</li>
-<li data-step="browser">3. Load in studio</li>
+<li data-step="download">Download on server</li>
+<li data-step="extract">Extract files</li>
+<li data-step="browser">Load in studio</li>
 </ol>
-<div class="gb-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="gb-bar-fill"></div></div>
+<div class="gb-bar" role="progressbar" aria-label="Pack download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="gb-bar-fill"></div>
+</div>
 <dl class="gb-stats">
 <div><dt>Stage</dt><dd id="gb-stat-stage">Starting…</dd></div>
-<div><dt>Progress</dt><dd id="gb-stat-pct">—</dd></div>
-<div><dt>Downloaded</dt><dd id="gb-stat-bytes">—</dd></div>
-<div><dt>Speed / ETA</dt><dd id="gb-stat-speed">—</dd></div>
-<div><dt>Source</dt><dd id="gb-stat-source">—</dd></div>
-<div><dt>Files</dt><dd id="gb-stat-files">—</dd></div>
+<div><dt>Progress</dt><dd id="gb-stat-pct">-</dd></div>
+<div><dt>Size</dt><dd id="gb-stat-bytes">-</dd></div>
+<div><dt>Speed</dt><dd id="gb-stat-speed">-</dd></div>
+<div><dt>Source</dt><dd id="gb-stat-source">-</dd></div>
+<div><dt>Files</dt><dd id="gb-stat-files">-</dd></div>
 </dl>
 <p id="gb-prog-error" role="alert" hidden></p>
 <section id="gb-char-picker" hidden>
-<div class="gb-char-head">
-<div><strong>Choose characters to download</strong><span id="gb-char-summary"></span></div>
-<div class="gb-char-quick"><button id="gb-char-all" type="button" class="text-link">All</button><button id="gb-char-none" type="button" class="text-link">None</button></div>
+<div class="gb-char-head"><div><strong>Who do you want to voice?</strong><span id="gb-char-summary"></span></div>
+<div class="gb-char-quick"><button id="gb-char-all" type="button" class="text-link">All</button>
+<button id="gb-char-none" type="button" class="text-link">None</button>
+</div>
 </div>
 <div id="gb-char-list" class="gb-char-list"></div>
-<button id="gb-char-load" type="button" class="box">Load in studio</button>
+<button id="gb-char-load" type="button" class="primary">Open in studio</button>
 </section>
-<div class="gb-prog-actions">
-<button id="gb-prog-back" type="button" class="box">Back to packs</button>
+<div class="gb-prog-actions"><button id="gb-prog-back" type="button" class="box">Back to packs</button>
 <button id="gb-prog-cancel" type="button" class="box">Cancel</button>
 </div>
 </section>
 <div id="gb-grid"></div>
-<div id="gb-pages">
-<button id="gb-prev" type="button" class="box">Previous</button>
-<span id="gb-page-label"></span>
-<button id="gb-next" type="button" class="box">Next</button>
+<div id="gb-pages"><button id="gb-prev" type="button" class="box">Previous</button>
+<span id="gb-page-label"></span><button id="gb-next" type="button" class="box">Next</button>
 </div>
 </section>
-<button id="quick-recordings" class="box quick">Recordings</button>
-<button id="quick-packs" class="box quick">Packs</button>
-<dialog id="modal"><button id="close" aria-label="Close">×</button><h2></h2><div id="body"></div></dialog>
-<dialog id="online" aria-labelledby="online-title">
-<button id="online-close" aria-label="Close">×</button><h2 id="online-title">Multiplayer Mode</h2>
+<p id="status" role="status"></p>
+<div class="tabbar glass"><button id="quick-packs"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-library-big" aria-hidden="true"><rect width="8" height="18" x="3" y="3" rx="1"></rect><path d="M7 3v18"></path><path d="M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"></path></svg>My packs</button>
+<button id="quick-recordings"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>Recordings</button>
+<button id="room-library" hidden><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-users" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><path d="M16 3.128a4 4 0 0 1 0 7.744"></path><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><circle cx="9" cy="7" r="4"></circle></svg>Multiplayer</button>
+</div>
+<dialog id="modal" class="glass" aria-labelledby="modal-title">
+<button id="close" class="icon-button dialog-close" aria-label="Close"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+<h2 id="modal-title"></h2>
+<div id="body"></div>
+</dialog>
+<dialog id="online" class="glass" aria-labelledby="online-title">
+<button id="online-close" class="icon-button dialog-close" aria-label="Close"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+<h2 id="online-title">Dub together</h2>
 <section id="rooms-view">
 <form id="join-form">
-<div class="room-actions" aria-label="Room action"><button id="create-tab" type="button" aria-pressed="true">Create room</button><button id="join-tab" type="button" aria-pressed="false">Join room</button></div>
-<label id="player-name">Your name (optional)<input name="name" maxlength="24" autocomplete="nickname" placeholder="Player name"></label>
-<label id="room-code" hidden>Room code <input name="code" maxlength="8" autocomplete="off" spellcheck="false" placeholder="Room code"></label>
-<div class="room-pack"><b>Voice pack</b><span id="room-pack-name"></span><div class="room-pack-actions"><button id="room-browse" type="button" class="box" hidden>Browse packs</button><button id="room-import" type="button" class="box">Import ZIP</button></div></div>
-<label><input name="share" type="checkbox" required> Share my room recordings with the other players.</label>
-<button class="box room-submit" value="create">Create room</button>
+<div class="room-actions" role="group" aria-label="Room action"><button id="create-tab" type="button" aria-pressed="true">Create room</button>
+<button id="join-tab" type="button" aria-pressed="false">Join room</button>
+</div>
+<label id="player-name">Your name (optional)<input maxLength="24" autoComplete="nickname" placeholder="Player name" name="name"/></label>
+<label id="room-code" hidden>Room code<input maxLength="8" autoComplete="off" spellCheck="false" placeholder="Room code" name="code"/></label>
+<div class="room-pack"><div><b>Voice pack</b><span id="room-pack-name"></span></div>
+<div class="room-pack-actions"><button id="room-browse" type="button" class="box" hidden>Browse</button>
+<button id="room-import" type="button" class="box">Import ZIP</button>
+</div>
+</div>
+<label class="toggle"><input type="checkbox" required name="share"/>Share my room recordings with the other players.</label>
+<button class="primary room-submit" value="create">Create room</button>
 </form>
-<section id="lobby" hidden></section>
+<section id="lobby" hidden>
+</section>
 </section>
 <p id="online-message" role="status"></p>
 </dialog>
+</div>
 <script type="module" src="app.js"></script></body></html>

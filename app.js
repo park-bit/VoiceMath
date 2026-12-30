@@ -6,31 +6,64 @@ import {collaboration} from './collab.js'
 import {gameBananaBrowser, gameBananaForm} from './gamebanana-client.js'
 
 const $ = id => document.getElementById(id)
-const icons = {
- logo:'M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4',
- studio:'M3 10v4m5-9v14m4-17v20m4-15v10m5-7v4',
- library:'M4 4v16m5-16v16m5-15 5 15',
- film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4m10 0h4M3 15h4m10 0h4',
- help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.1',
- up:'M12 16V3m-5 5 5-5 5 5M3 15v6h18v-6',
- down:'M12 3v13m-5-5 5 5 5-5M3 16v5h18v-5',
- full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
- left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',
- play:'M6 4l13 8-13 8z',
- mic:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8',
- speaker:'M2 9h5l5-5v16l-5-5H2zM16 9q3 3 0 6m3-9q6 6 0 12',
- settings:'M4 15v-4a8 8 0 0 1 16 0v4M4 13h4v7H5l-1-1zM20 13h-4v7h3l1-1z',
- sliders:'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z'
+
+// Room light: a tiny copy of whatever is on screen, stretched and blurred behind the glass.
+const visible = el => el && !el.hidden && el.getClientRects().length > 0
+
+function startAmbient(defaultArt) {
+  const canvas = document.getElementById('ambient')
+  const ctx = canvas.getContext('2d')
+  const fallback = new Image()
+  fallback.src = defaultArt
+  const calm = matchMedia('(prefers-reduced-motion: reduce)')
+
+  function currentScene() {
+    const detail = document.getElementById('gb-detail-img')
+    if (visible(detail) && detail.complete && detail.naturalWidth) return detail
+    const movie = document.getElementById('movie')
+    if (visible(movie) && movie.readyState >= 2) return movie
+    const decoded = document.querySelector('ogvjs canvas')
+    if (visible(decoded) && decoded.width) return decoded
+    const scene = document.getElementById('scene')
+    if (visible(scene) && scene.complete && scene.naturalWidth) return scene
+    return fallback.complete && fallback.naturalWidth ? fallback : null
+  }
+
+  let shown, settled = 0
+  setInterval(() => {
+    if (document.hidden) return
+    const media = currentScene()
+    if (!media) return
+    const moving = media instanceof HTMLVideoElement ? !media.paused : media instanceof HTMLCanvasElement
+    const key = media.currentSrc || media.src || media
+    if (key !== shown) { shown = key; settled = 0 }
+    // A still image needs no more painting once its light has fully faded in.
+    if (!moving && settled > 40) return
+    settled++
+    ctx.globalAlpha = calm.matches ? (settled === 1 ? 1 : 0.03) : 0.14
+    ctx.drawImage(media, 0, 0, canvas.width, canvas.height)
+  }, 80)
 }
-for(const i of document.querySelectorAll('[data-i]')){
- i.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="'+(i.dataset.i==='play'?'currentColor':'none')+'"><path d="'+icons[i.dataset.i]+'"/></svg>'
+
+function setLevel(level) {
+  document.body.style.setProperty('--level', level.toFixed(2))
 }
+
+$('demo-art').src='signal.svg'
+startAmbient('signal.svg')
+
 let project,index=0,recording=false,playing,frame,version=0
 let soloProject, shownTake
 let byCharacter=false
 const line=()=>project.lines[index]
 const pad=n=>String(n).padStart(2,'0')
-const status=text=>$('status').textContent=text
+let statusTimer
+const status=text=>{
+ clearTimeout(statusTimer)
+ $('status').textContent=text
+ // Ongoing work ends in an ellipsis and stays up; a finished note clears itself.
+ if(text&&!text.endsWith('…'))statusTimer=setTimeout(()=>{$('status').textContent=''},5000)
+}
 const error=e=>status(e.name==='NotAllowedError'?'Allow microphone access in your browser to record.':e.message)
 const settings=JSON.parse(localStorage.getItem('inputs')||'{}')
 const db=new Promise((resolve,reject)=>{
@@ -710,6 +743,7 @@ async function capture(){
  if(!online.canRecord(index))return
  halt()
  recording=true
+ document.body.classList.add('is-recording')
  const disabled=[...document.querySelectorAll('nav button,main button:not(#record):not(#full)')].filter(b=>!b.disabled)
  disabled.forEach(b=>b.disabled=true)
  const label=$('record').querySelector('b')
@@ -725,6 +759,7 @@ async function capture(){
    ensureLineAudio(recCue).catch(()=>{})
   }
   const {blob}=await record(recCue.duration,settings,level=>{
+   setLevel(level)
    if(!start){
     start=performance.now()
     status('Recording…')
@@ -749,6 +784,8 @@ async function capture(){
  }catch(e){if(e.name==='AbortError')status('Cancelled');else error(e)}
  finally{
   recording=false
+  setLevel(0)
+  document.body.classList.remove('is-recording')
   if(reference){reference.pause();URL.revokeObjectURL(reference.src)}
   label.textContent='Start recording'
   disabled.forEach(b=>b.disabled=false)

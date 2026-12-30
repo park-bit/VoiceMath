@@ -462,6 +462,7 @@ export function gameBananaBrowser(onImport) {
     const isDetail = mode === 'detail'
     progressView.hidden = !isProgress
     detailView.hidden = !isDetail
+    pageEl.classList.toggle('one-pack', isProgress || isDetail)
     form.hidden = isProgress || isDetail
     grid.hidden = isProgress || isDetail
     pagesBar.hidden = isProgress || isDetail
@@ -559,7 +560,7 @@ export function gameBananaBrowser(onImport) {
       if (!listing.files.length) {
         const empty = document.createElement('p')
         empty.textContent = 'No supported archive files (.zip/.rar/.7z) are listed on this mod.'
-        empty.style.color = 'var(--muted)'
+        empty.style.color = 'var(--muted-foreground)'
         detailFiles.append(empty)
       } else {
         for (const file of listing.files) {
@@ -611,6 +612,7 @@ export function gameBananaBrowser(onImport) {
             action.textContent = 'Outside Dub Mode'
             actionsWrap.append(action)
           } else {
+            action.className = 'primary'
             action.textContent = file.cached ? 'Open in studio' : 'Load in studio'
             action.onclick = () => openPack(listing.modId, file.id, null, {
               modName: listing.name,

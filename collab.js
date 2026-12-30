@@ -48,7 +48,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
   }
   function button(label, fn) {
     const control=document.createElement('button')
-    control.className='box'
+    control.className=/^(Ready|Load|Start)/.test(label)?'primary':'box'
     control.type='button'
     control.textContent=label
     control.onclick=()=>run(fn)
