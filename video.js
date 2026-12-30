@@ -25,12 +25,15 @@ export async function videoMix(project, mix, fallback, report, signal) {
     source.connect(output)
     stream.addTrack(output.stream.getAudioTracks()[0])
     const images = new Map()
-    let useVideo = Boolean(project.video && (project.video.type === 'video/ogg'
+    const videoSrc = project.video ? url(project.video) : project.videoUrl
+    const videoType = project.video?.type || project.videoType || ''
+    let useVideo = Boolean(videoSrc && (videoType === 'video/ogg'
       ? video.canPlayType('video/ogg; codecs="theora"')
-      : video.canPlayType(project.video.type)))
+      : video.canPlayType(videoType)))
     if (useVideo) {
       try {
-        video.src = url(project.video)
+        if (!project.video && /^https:\/\//i.test(videoSrc)) video.crossOrigin = 'anonymous'
+        video.src = videoSrc
         await video.play()
         video.pause()
         video.currentTime = 0

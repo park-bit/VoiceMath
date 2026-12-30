@@ -57,8 +57,8 @@
 <button id="upload" class="box">Import a pack ZIP</button>
 <button id="demo" class="text-link">Try the sample pack</button></div>
 </div>
-<div class="bezel"><span>Frame hold</span><div></div></div>
-<div class="readout"><span id="monitor-status">Waiting for a pack</span><span id="tag" hidden>DEMO PACK</span></div>
+<div id="timeline" hidden role="slider" aria-label="Timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"><div id="timeline-buffered"></div><div id="timeline-fill"></div><div id="timeline-cues"></div></div>
+<div class="readout"><span id="monitor-status">Waiting for a pack</span><span class="readout-right"><span id="timeline-time"></span><button id="reload-video" type="button" class="text-link" hidden>Retry video</button><span id="tag" hidden>DEMO PACK</span></span></div>
 </section>
 <div class="deck">
 <div class="row labels"><b>Overlap waveform</b><span>Original</span><span>Your take</span><time></time></div>

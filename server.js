@@ -120,7 +120,8 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
       const file=await gameBanana.openFile(parts[0],parts[1],req.headers.range)
       res.setHeader('Content-Type',file.type)
       res.setHeader('Accept-Ranges','bytes')
-      res.setHeader('Cache-Control','private, max-age=1800')
+      res.setHeader('ETag',`"${parts[0]}-${parts[1]}-${file.totalSize}"`)
+      res.setHeader('Cache-Control','private, max-age=3600')
       if (file.range) {
         res.statusCode=206
         res.setHeader('Content-Range',`bytes ${file.range.start}-${file.range.end}/${file.totalSize}`)
@@ -131,7 +132,12 @@ export function studioServer({secure=false, gameBananaOptions={}}={}) {
         res.end()
         return
       }
-      await pipeline(file.stream,res)
+      try {
+        await pipeline(file.stream,res)
+      } catch (err) {
+        if (err.code==='ERR_STREAM_PREMATURE_CLOSE' || err.code==='ECONNRESET' || req.aborted || res.destroyed) return
+        throw err
+      }
       return
     }
 

@@ -34,7 +34,7 @@ export function collaboration({ project, enter, leave, sync, error, busy, import
     for(const cue of pack.lines) {
       manifest.push([cue.speaker||'Voice',cue.text,cue.start,cue.duration,await media(cue.original),await media(cue.image)])
     }
-    return hash(new TextEncoder().encode(JSON.stringify([manifest,await media(pack.video),await media(pack.backing)])))
+    return hash(new TextEncoder().encode(JSON.stringify([manifest,pack.video?await media(pack.video):(pack.videoUrl||null),await media(pack.backing)])))
   }
 
   function status(text) {
