@@ -103,14 +103,44 @@
 <input name="q" type="search" aria-label="Search GameBanana packs" placeholder="Search packs">
 <select name="sort" aria-label="Sort packs">
 <option value="new">Newest</option>
-<option value="default">Popular</option>
-<option value="updated">Updated</option>
+<option value="downloads">Most downloaded</option>
+<option value="likes">Most liked</option>
+<option value="views">Most viewed</option>
+<option value="updated">Recently updated</option>
+<option value="oldest">Oldest</option>
 </select>
 <button class="box">Search</button>
 </form>
 </div>
 <div class="gb-status-row"><p id="gb-status" role="status"></p><button id="gb-show-progress" type="button" class="box" hidden>View progress</button><button id="gb-cancel" type="button" class="box" hidden>Cancel</button></div>
 <div id="gb-files" hidden></div>
+<article id="gb-detail" hidden aria-live="polite">
+<div class="gb-detail-top">
+<button id="gb-detail-back" type="button" class="text-link">← Back to packs</button>
+<a id="gb-detail-link" class="box" target="_blank" rel="noopener">Open on GameBanana ↗</a>
+</div>
+<div class="gb-detail-hero">
+<div class="gb-detail-media">
+<img id="gb-detail-img" alt="">
+<div id="gb-detail-thumbs" hidden></div>
+</div>
+<div class="gb-detail-info">
+<h2 id="gb-detail-title"></h2>
+<p id="gb-detail-meta"></p>
+<dl class="gb-detail-stats">
+<div><dt>Views</dt><dd id="gb-d-views">0</dd></div>
+<div><dt>Likes</dt><dd id="gb-d-likes">0</dd></div>
+<div><dt>Downloads</dt><dd id="gb-d-dl">0</dd></div>
+<div><dt>Updated</dt><dd id="gb-d-date">-</dd></div>
+</dl>
+<p id="gb-detail-desc"></p>
+</div>
+</div>
+<section class="gb-detail-files-wrap">
+<h3>Pack files</h3>
+<div id="gb-detail-files"></div>
+</section>
+</article>
 <section id="gb-progress" hidden aria-live="polite">
 <div class="gb-prog-head"><strong id="gb-prog-title"></strong><span id="gb-prog-file"></span></div>
 <ol class="gb-steps">

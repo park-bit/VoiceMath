@@ -16,7 +16,15 @@ const gameId = '20674'
 export const categoryId = '44064'
 export const categoryUrl = gameBanana + '/mods/cats/' + categoryId
 const idPattern = /^[1-9]\d{0,9}$/
-const sorts = new Set(['new', 'default', 'updated'])
+const sorts = new Map([
+  ['new', 'Generic_Newest'],
+  ['downloads', 'Generic_MostDownloaded'],
+  ['likes', 'Generic_MostLiked'],
+  ['views', 'Generic_MostViewed'],
+  ['updated', 'Generic_LatestUpdated'],
+  ['oldest', 'Generic_Oldest'],
+  ['default', 'Generic_MostDownloaded']
+])
 const mimeByExt = {
   svg: 'image/svg+xml',
   wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', opus: 'audio/ogg',
@@ -60,6 +68,48 @@ function safeThumbnail(media) {
   if (!file) return ''
   const candidate = image._sBaseUrl.replace(/\/$/, '') + '/' + file
   return /^https:\/\/images\.gamebanana\.com\/[\w./-]+$/i.test(candidate) ? candidate : ''
+}
+
+function safeImages(media) {
+  const list = Array.isArray(media?._aImages) ? media._aImages : []
+  const urls = []
+  for (const image of list) {
+    if (!image?._sBaseUrl) continue
+    const file = image._sFile530 || image._sFile || image._sFile220
+    if (!file) continue
+    const candidate = image._sBaseUrl.replace(/\/$/, '') + '/' + file
+    if (/^https:\/\/images\.gamebanana\.com\/[\w./-]+$/i.test(candidate) && !urls.includes(candidate)) {
+      urls.push(candidate)
+    }
+    if (urls.length >= 8) break
+  }
+  return urls
+}
+
+function safeProfileUrl(link) {
+  if (typeof link !== 'string') return ''
+  return /^https:\/\/gamebanana\.com\/members\/[1-9]\d{0,9}\/?$/i.test(link) ? link : ''
+}
+
+function htmlToPlainText(raw) {
+  if (typeof raw !== 'string') return ''
+  const withBreaks = raw
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+  const decoded = withBreaks
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#039;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n)
+      return code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    })
+  return decoded.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000)
 }
 
 function isDubCategory(data) {
@@ -296,10 +346,18 @@ export function gameBananaImporter({
     if (metadataActive >= 4) fail(429,'GameBanana is busy. Try again in a moment.')
     metadataActive++
     try {
-      const params = new URLSearchParams({ _nPage: String(pageNum), _sSort: sortKey })
-      params.append('_aCategoryRowIds[]', categoryId)
-      if (search) params.set('_sName', search)
-      const response = await fetcher(gameBanana + '/apiv11/Game/' + gameId + '/Subfeed?' + params, {
+      let endpoint
+      if (search) {
+        const params = new URLSearchParams({ _nPage: String(pageNum), _sSort: sortKey === 'updated' ? 'updated' : 'new' })
+        params.append('_aCategoryRowIds[]', categoryId)
+        params.set('_sName', search)
+        endpoint = gameBanana + '/apiv11/Game/' + gameId + '/Subfeed?' + params
+      } else {
+        const params = new URLSearchParams({ _nPerpage: '15', _nPage: String(pageNum), _sSort: sorts.get(sortKey) })
+        params.set('_aFilters[Generic_Category]', categoryId)
+        endpoint = gameBanana + '/apiv11/Mod/Index?' + params
+      }
+      const response = await fetcher(endpoint, {
         redirect: 'error', signal: AbortSignal.timeout(10000), headers: { Accept: 'application/json' }
       })
       const data = JSON.parse((await bytes(response, metaLimit)).toString('utf8'))
@@ -315,9 +373,15 @@ export function gameBananaImporter({
           author: String(record._aSubmitter?._sName || ''),
           category: String(record._aSubCategory?._sName || 'Dub Mode'),
           thumbnail: safeThumbnail(record._aPreviewMedia),
+          views: Number(record._nViewCount) || 0,
+          dateAdded: Number(record._tsDateAdded) || 0,
           cached: isCached(id)
         }]
       })
+      if (search) {
+        if (sortKey === 'views') items.sort((a, b) => b.views - a.views)
+        else if (sortKey === 'oldest') items.sort((a, b) => a.dateAdded - b.dateAdded)
+      }
       const extraFormats = Boolean(await detectArchiveTool())
       const result = {
         categoryUrl,
@@ -362,6 +426,8 @@ export function gameBananaImporter({
         return [{
           id, name, ext,
           size: Number.isFinite(size)&&size>0?size:null,
+          downloads: Number(file._nDownloadCount) || 0,
+          description: typeof file._sDescription === 'string' ? file._sDescription.trim().slice(0, 200) : '',
           approved: supported && canImport(modId, id, inCategory),
           unsupportedFormat: !supported,
           tooLarge: size>maxArchiveBytes,
@@ -374,6 +440,17 @@ export function gameBananaImporter({
         formats: extraFormats ? ['zip', 'rar', '7z'] : ['zip'],
         name: String(data._sName||'GameBanana mod'),
         url: gameBanana + '/mods/' + modId,
+        author: String(data._aSubmitter?._sName || ''),
+        authorUrl: safeProfileUrl(data._aSubmitter?._sProfileUrl),
+        category: String(data._aCategory?._sName || 'Dub Mode'),
+        superCategory: String(data._aSuperCategory?._sName || ''),
+        description: htmlToPlainText(data._sText),
+        images: safeImages(data._aPreviewMedia),
+        views: Number(data._nViewCount) || 0,
+        likes: Number(data._nLikeCount) || 0,
+        downloads: Number(data._nDownloadCount) || 0,
+        dateAdded: Number(data._tsDateAdded) || 0,
+        dateModified: Number(data._tsDateModified) || 0,
         inCategory,
         files
       }

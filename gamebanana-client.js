@@ -133,6 +133,19 @@ export function gameBananaBrowser(onImport) {
   const showProgressButton = document.getElementById('gb-show-progress')
   const grid = document.getElementById('gb-grid')
   const filesBox = document.getElementById('gb-files')
+  const detailView = document.getElementById('gb-detail')
+  const detailBack = document.getElementById('gb-detail-back')
+  const detailLink = document.getElementById('gb-detail-link')
+  const detailImg = document.getElementById('gb-detail-img')
+  const detailThumbs = document.getElementById('gb-detail-thumbs')
+  const detailTitle = document.getElementById('gb-detail-title')
+  const detailMeta = document.getElementById('gb-detail-meta')
+  const detailDesc = document.getElementById('gb-detail-desc')
+  const detailFiles = document.getElementById('gb-detail-files')
+  const dViews = document.getElementById('gb-d-views')
+  const dLikes = document.getElementById('gb-d-likes')
+  const dDl = document.getElementById('gb-d-dl')
+  const dDate = document.getElementById('gb-d-date')
   const pagesBar = document.getElementById('gb-pages')
   const prevButton = document.getElementById('gb-prev')
   const nextButton = document.getElementById('gb-next')
@@ -160,11 +173,14 @@ export function gameBananaBrowser(onImport) {
   let controller
   let hasActiveJob = false
   let loadedOnce = false
+  let lastModId = null
+  const validSorts = ['new', 'downloads', 'likes', 'views', 'updated', 'oldest']
 
-  const isPacksPath = () => /^\/packs\/?$/.test(location.pathname)
+  const packsDetailMatch = () => /^\/packs\/([1-9]\d{0,9})\/?$/.exec(location.pathname)
+  const isPacksPath = () => /^\/packs\/?$/.test(location.pathname) || Boolean(packsDetailMatch())
 
   function syncUrl() {
-    if (!isPacksPath()) return
+    if (!/^\/packs\/?$/.test(location.pathname)) return
     const params = new URLSearchParams()
     const q = form.elements.q.value.trim()
     const sort = form.elements.sort.value
@@ -179,12 +195,13 @@ export function gameBananaBrowser(onImport) {
     const params = new URLSearchParams(location.search)
     form.elements.q.value = params.get('q') || ''
     const sort = params.get('sort')
-    if (sort && ['new', 'default', 'updated'].includes(sort)) form.elements.sort.value = sort
+    if (sort && validSorts.includes(sort)) form.elements.sort.value = sort
     const parsedPage = Number(params.get('page'))
     return Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1
   }
 
   function renderPage() {
+    const detailMatch = packsDetailMatch()
     const open = isPacksPath()
     pageEl.hidden = !open
     document.body.classList.toggle('show-packs', open)
@@ -192,7 +209,18 @@ export function gameBananaBrowser(onImport) {
       if (open) navButton.setAttribute('aria-current', 'page')
       else navButton.removeAttribute('aria-current')
     }
-    if (open && !loadedOnce) {
+    if (!open) return
+    if (detailMatch) {
+      const modId = detailMatch[1]
+      if (!hasActiveJob) openDetail(modId)
+      return
+    }
+    if (hasActiveJob) {
+      showMode('progress')
+      return
+    }
+    showMode('list')
+    if (!loadedOnce) {
       loadedOnce = true
       fetchList(readUrl())
     }
@@ -206,12 +234,166 @@ export function gameBananaBrowser(onImport) {
 
   function showMode(mode) {
     const isProgress = mode === 'progress'
+    const isDetail = mode === 'detail'
     progressView.hidden = !isProgress
-    form.hidden = isProgress
-    grid.hidden = isProgress
-    pagesBar.hidden = isProgress
-    if (isProgress) filesBox.hidden = true
+    detailView.hidden = !isDetail
+    form.hidden = isProgress || isDetail
+    grid.hidden = isProgress || isDetail
+    pagesBar.hidden = isProgress || isDetail
+    if (isProgress || isDetail) filesBox.hidden = true
     showProgressButton.hidden = isProgress || !hasActiveJob
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '-'
+    try {
+      return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+    } catch {
+      return '-'
+    }
+  }
+
+  function formatCount(n) {
+    return (Number(n) || 0).toLocaleString()
+  }
+
+  async function openDetail(modId, previewMod = null) {
+    const signal = resetAbort()
+    lastModId = modId
+    showMode('detail')
+    filesBox.hidden = true
+    detailTitle.textContent = previewMod?.name || 'Loading pack…'
+    detailMeta.textContent = previewMod ? [previewMod.category, previewMod.author].filter(Boolean).join(' · ') : ''
+    detailDesc.textContent = ''
+    detailFiles.replaceChildren()
+    detailThumbs.replaceChildren()
+    detailThumbs.hidden = true
+    detailImg.hidden = !previewMod?.thumbnail
+    if (previewMod?.thumbnail) detailImg.src = previewMod.thumbnail
+    detailLink.href = 'https://gamebanana.com/mods/' + modId
+    dViews.textContent = dLikes.textContent = dDl.textContent = '-'
+    dDate.textContent = '-'
+    status.textContent = 'Loading pack details…'
+    try {
+      const listing = await post('profile', { modId }, signal)
+      if (signal.aborted) return
+      detailTitle.textContent = listing.name
+      detailLink.href = listing.url || ('https://gamebanana.com/mods/' + modId)
+      detailMeta.replaceChildren()
+      const catText = [listing.superCategory, listing.category].filter(Boolean).join(' › ')
+      if (catText) detailMeta.append(catText)
+      if (listing.author) {
+        if (catText) detailMeta.append(' · by ')
+        if (listing.authorUrl) {
+          const authorLink = document.createElement('a')
+          authorLink.href = listing.authorUrl
+          authorLink.target = '_blank'
+          authorLink.rel = 'noopener'
+          authorLink.textContent = listing.author
+          detailMeta.append(authorLink)
+        } else detailMeta.append(listing.author)
+      }
+      dViews.textContent = formatCount(listing.views)
+      dLikes.textContent = formatCount(listing.likes)
+      dDl.textContent = formatCount(listing.downloads)
+      dDate.textContent = formatDate(listing.dateModified || listing.dateAdded)
+      detailDesc.textContent = listing.description || ''
+
+      const images = Array.isArray(listing.images) && listing.images.length
+        ? listing.images
+        : (previewMod?.thumbnail ? [previewMod.thumbnail] : [])
+      detailImg.hidden = !images.length
+      if (images.length) {
+        detailImg.src = images[0]
+        detailImg.alt = listing.name
+      }
+      detailThumbs.replaceChildren()
+      detailThumbs.hidden = images.length <= 1
+      if (images.length > 1) {
+        images.forEach((src, i) => {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.setAttribute('aria-current', i === 0 ? 'true' : 'false')
+          btn.setAttribute('aria-label', 'Preview image ' + (i + 1))
+          const thumb = document.createElement('img')
+          thumb.src = src
+          thumb.alt = ''
+          btn.append(thumb)
+          btn.onclick = () => {
+            detailImg.src = src
+            for (const other of detailThumbs.querySelectorAll('button')) {
+              other.setAttribute('aria-current', other === btn ? 'true' : 'false')
+            }
+          }
+          detailThumbs.append(btn)
+        })
+      }
+
+      detailFiles.replaceChildren()
+      const maxMb = listing.maxArchiveMb || 1024
+      if (!listing.files.length) {
+        const empty = document.createElement('p')
+        empty.textContent = 'No supported archive files (.zip/.rar/.7z) are listed on this mod.'
+        empty.style.color = 'var(--muted)'
+        detailFiles.append(empty)
+      } else {
+        for (const file of listing.files) {
+          const row = document.createElement('div')
+          row.className = 'gb-file-row'
+          const meta = document.createElement('div')
+          meta.className = 'gb-file-meta'
+          const nameLine = document.createElement('strong')
+          nameLine.textContent = file.name
+          const extBadge = document.createElement('span')
+          extBadge.className = 'gb-file-badge'
+          extBadge.textContent = file.ext || 'archive'
+          nameLine.append(extBadge)
+          if (file.cached) {
+            const cacheBadge = document.createElement('span')
+            cacheBadge.className = 'gb-file-badge'
+            cacheBadge.textContent = 'Cached'
+            nameLine.append(cacheBadge)
+          }
+          const sub = document.createElement('span')
+          const bits = []
+          if (file.size) bits.push(formatSize(file.size))
+          if (file.downloads) bits.push(formatCount(file.downloads) + ' downloads')
+          sub.textContent = bits.join(' · ')
+          meta.append(nameLine, sub)
+          if (file.description) {
+            const desc = document.createElement('em')
+            desc.textContent = file.description
+            meta.append(desc)
+          }
+          const action = document.createElement('button')
+          action.type = 'button'
+          action.className = 'box'
+          if (file.unsupportedFormat) {
+            action.disabled = true
+            action.textContent = 'Needs Docker for .' + (file.ext || 'rar')
+          } else if (file.tooLarge) {
+            action.disabled = true
+            action.textContent = 'Over ' + maxMb + ' MB limit'
+          } else if (!file.approved) {
+            action.disabled = true
+            action.textContent = 'Outside Dub Mode'
+          } else {
+            action.textContent = file.cached ? 'Open in studio' : 'Load in studio'
+            action.onclick = () => openPack(listing.modId, file.id, null, { modName: listing.name, fileName: file.name })
+          }
+          row.append(meta, action)
+          detailFiles.append(row)
+        }
+      }
+      status.textContent = ''
+    } catch (error) {
+      if (!signal.aborted) status.textContent = error.message
+    } finally {
+      if (controller?.signal === signal) {
+        controller = null
+        setBusy(false)
+      }
+    }
   }
 
   function setSteps(activeStep, completed = []) {
@@ -299,14 +481,18 @@ export function gameBananaBrowser(onImport) {
     controller = null
     hasActiveJob = false
     setBusy(false)
-    showMode('list')
+    showMode(lastModId && packsDetailMatch() ? 'detail' : 'list')
     status.textContent = 'Cancelled.'
   }
 
   backButton.onclick = () => navigate('/')
+  detailBack.onclick = () => {
+    lastModId = null
+    navigate('/packs/')
+  }
   cancelButton.onclick = cancelActive
   progCancel.onclick = cancelActive
-  progBack.onclick = () => showMode('list')
+  progBack.onclick = () => showMode(lastModId && packsDetailMatch() ? 'detail' : 'list')
   showProgressButton.onclick = () => showMode('progress')
   window.addEventListener('popstate', renderPage)
 
@@ -389,59 +575,6 @@ export function gameBananaBrowser(onImport) {
     }
   }
 
-  async function chooseFile(mod, card) {
-    const signal = resetAbort()
-    setBusy(true, card)
-    filesBox.hidden = true
-    try {
-      status.textContent = 'Checking files for ' + mod.name + '…'
-      const listing = await post('profile', { modId: mod.id }, signal)
-      if (signal.aborted) return
-      const eligible = listing.files.filter(file => file.approved && !file.tooLarge)
-      if (eligible.length === 1) {
-        await openPack(mod.id, eligible[0].id, card, { modName: listing.name, fileName: eligible[0].name })
-        return
-      }
-      if (!listing.files.length) {
-        status.textContent = mod.name + ' has no supported archive (.zip' + (listing.formats?.includes('rar') ? '/.rar/.7z' : '') + ').'
-        return
-      }
-      filesBox.replaceChildren()
-      const maxMb = listing.maxArchiveMb || 1024
-      const allUnsupported = listing.files.every(file => file.unsupportedFormat)
-      const heading = document.createElement('p')
-      heading.textContent = eligible.length
-        ? 'Choose an archive from ' + listing.name + ':'
-        : 'Cannot load ' + listing.name + ' on the server:'
-      filesBox.append(heading)
-      for (const file of listing.files) {
-        const button = document.createElement('button')
-        button.type = 'button'
-        button.className = 'box'
-        const note = file.unsupportedFormat
-          ? ' (.' + (file.ext || 'rar') + ' needs Docker/bsdtar on server)'
-          : file.tooLarge ? ' (over ' + maxMb + ' MB limit)' : !file.approved ? ' (unavailable)' : file.cached ? ' (on server)' : ''
-        button.textContent = file.name + (file.size ? ' · ' + formatSize(file.size) : '') + note
-        button.disabled = !file.approved || file.tooLarge || file.unsupportedFormat
-        button.onclick = () => openPack(mod.id, file.id, card, { modName: listing.name, fileName: file.name })
-        filesBox.append(button)
-      }
-      filesBox.hidden = false
-      status.textContent = eligible.length
-        ? 'Select a file above.'
-        : allUnsupported
-          ? listing.name + ' uses .' + (listing.files[0].ext || 'rar') + ' (redeploy Render with Docker to enable .rar/.7z).'
-          : listing.name + ' exceeds the ' + maxMb + ' MB server limit.'
-    } catch (error) {
-      if (!signal.aborted) status.textContent = error.message
-    } finally {
-      if (controller?.signal === signal) {
-        controller = null
-        setBusy(false)
-      }
-    }
-  }
-
   async function fetchList(nextPage = 1) {
     const signal = resetAbort()
     page = nextPage
@@ -487,7 +620,14 @@ export function gameBananaBrowser(onImport) {
           info.append(badge)
         }
         card.append(info)
-        card.onclick = () => chooseFile(mod, card)
+        card.onclick = () => {
+          lastModId = mod.id
+          if (location.pathname !== '/packs/' + mod.id + '/') {
+            history.pushState(null, '', '/packs/' + mod.id + '/')
+          }
+          openDetail(mod.id, mod)
+          window.scrollTo(0, 0)
+        }
         grid.append(card)
       }
       pageLabel.textContent = 'Page ' + page + ' of ' + totalPages

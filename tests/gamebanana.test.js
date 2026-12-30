@@ -341,6 +341,56 @@ test('object storage cache infers Backblaze B2 region from endpoint and normaliz
   assert.match(capturedAuth,/\/us-east-005\/s3\/aws4_request/)
 })
 
+test('GameBanana browse uses Mod/Index sort keys and profile strips HTML safely',async()=>{
+  const cacheDir=await mkdtemp(join(tmpdir(),'vm-gb-sort-'))
+  const seenSorts=[]
+  const fetcher=async url=>{
+    const parsed=new URL(url)
+    if(parsed.pathname==='/apiv11/Mod/Index'){
+      seenSorts.push(parsed.searchParams.get('_sSort'))
+      assert.equal(parsed.searchParams.get('_aFilters[Generic_Category]'),'44064')
+      return Response.json({_aMetadata:{_nRecordCount:1,_nPerpage:15,_bIsComplete:true},_aRecords:[{_idRow:12,_sName:'Sorted Mod'}]})
+    }
+    if(parsed.pathname==='/apiv11/Mod/12/ProfilePage'){
+      return Response.json({
+        _sName:'Detail Mod',
+        _sText:'Line one<br><b>Bold</b> &amp; clean<script>alert(1)</script>',
+        _nViewCount:42,_nLikeCount:7,_nDownloadCount:19,
+        _aSubmitter:{_sName:'Author',_sProfileUrl:'https://gamebanana.com/members/55'},
+        _aGame:{_idRow:20674},_aCategory:{_idRow:48401,_sName:'Songs'},_aSuperCategory:{_idRow:44064,_sName:'Dub Mode'},
+        _aPreviewMedia:{_aImages:[{_sBaseUrl:'https://images.gamebanana.com/img/ss/mods',_sFile530:'shot.jpg'},{_sBaseUrl:'https://images.gamebanana.com/img/ss/mods'}]},
+        _aFiles:[{_idRow:34,_sFile:'pack.zip',_nFilesize:1234,_nDownloadCount:5,_sDescription:'Main ZIP'}]
+      })
+    }
+    assert.fail('Unexpected '+url)
+  }
+  const server=studioServer({gameBananaOptions:{fetcher,cacheDir}})
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  try {
+    const base='http://127.0.0.1:'+server.address().port+'/api/'
+    await fetch(base+'gamebanana/mods?page=1&sort=downloads')
+    await fetch(base+'gamebanana/mods?page=1&sort=likes')
+    await fetch(base+'gamebanana/mods?page=1&sort=views')
+    await fetch(base+'gamebanana/mods?page=1&sort=oldest')
+    assert.deepEqual(seenSorts,['Generic_MostDownloaded','Generic_MostLiked','Generic_MostViewed','Generic_Oldest'])
+
+    const profile=await (await fetch(base+'gamebanana/profile',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modId:'12'})
+    })).json()
+    assert.equal(profile.description,'Line one\nBold & clean')
+    assert.deepEqual(profile.images,['https://images.gamebanana.com/img/ss/mods/shot.jpg'])
+    assert.equal(profile.views,42)
+    assert.equal(profile.likes,7)
+    assert.equal(profile.downloads,19)
+    assert.equal(profile.authorUrl,'https://gamebanana.com/members/55')
+    assert.equal(profile.files[0].downloads,5)
+    assert.equal(profile.files[0].description,'Main ZIP')
+  } finally {
+    await new Promise(resolve=>server.close(resolve))
+    await rm(cacheDir,{recursive:true,force:true})
+  }
+})
+
 test('streaming ZIP extractor supports deflate and store entries and ignores unsafe paths',async()=>{
   const { zipSync, strToU8 } = await import('../vendor/fflate/esm/browser.js')
   const { writeFile } = await import('node:fs/promises')
